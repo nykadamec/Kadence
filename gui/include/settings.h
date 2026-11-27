@@ -260,7 +260,9 @@ class Settings : public QObject
 		void SetLogVerbose(bool enabled)		{ settings.setValue("settings/log_verbose", enabled); }
 		bool GetLogSanitize() const            { return settings.value("settings/log_sanitize", true).toBool(); }
 		void SetLogSanitize(bool enabled)      { settings.setValue("settings/log_sanitize", enabled); }
-		bool GetVSyncEnabled() const           { return settings.value("settings/vsync", false).toBool(); }
+		// V-Sync is on unless the user has explicitly switched it off. It avoids tearing,
+		// which is especially visible in steady motion with frame generation.
+		bool GetVSyncEnabled() const           { return settings.value("settings/vsync", true).toBool(); }
 		void SetVSyncEnabled(bool enabled)     { settings.setValue("settings/vsync", enabled); }
 		uint32_t GetLogLevelMask();
 
@@ -302,6 +304,10 @@ class Settings : public QObject
 		// Interface language: "en" (English, the default) or "tr"
 		QString GetLanguage() const                { return settings.value("settings/language", "en").toString() == "tr" ? QStringLiteral("tr") : QStringLiteral("en"); }
 		void SetLanguage(const QString &language)  { settings.setValue("settings/language", language == "tr" ? QStringLiteral("tr") : QStringLiteral("en")); }
+		// Whether the user has chosen to join Robz Community on Discord. Until then,
+		// the invitation is offered once every time Robz Play starts.
+		bool GetCommunityJoined() const             { return settings.value("settings/community_joined", false).toBool(); }
+		void SetCommunityJoined(bool joined)        { settings.setValue("settings/community_joined", joined); }
 		// Picture sharpening: 0 off, 1 low, 2 medium, 3 high
 		// Robz Play: sharpening on High and the FPS counter on by default
 		int GetSharpening() const                  { return qBound(0, settings.value("settings/sharpening", 3).toInt(), 3); }

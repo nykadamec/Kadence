@@ -23,6 +23,12 @@ struct GpuDevice
 struct InterpolateTiming
 {
 	double total_ms = 0.0; // wall time of the whole call, including upload and download
+	// the three parts of it: describing the work to the GPU, waiting for the GPU to finish
+	// it (upload, motion estimate, picture and download are one submission), and copying
+	// the finished picture out
+	double prepare_ms = 0.0;
+	double gpu_ms = 0.0;
+	double copy_ms = 0.0;
 };
 
 // Synthesizes in-between frames from two consecutive source frames.

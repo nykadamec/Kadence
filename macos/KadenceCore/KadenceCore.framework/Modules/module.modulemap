@@ -1,0 +1,5 @@
+framework module KadenceCore {
+    umbrella header "kc_api.h"
+    export *
+    module * { export * }
+}

@@ -546,7 +546,9 @@ struct Nv12ToNetParams
     int outcstep;
     int k;
     int full_range;
-    int matrix; // 0 = BT.709, 1 = BT.601
+    int matrix; // 0 = BT.709, 1 = BT.601, 2 = BT.2020
+    int wide;   // 0: 8-bit NV12, 1: 10-bit P010 in 16-bit words
+    int pq;     // HDR signal using the PQ curve
 };
 
 struct SynthesizeParams
@@ -562,6 +564,7 @@ struct SynthesizeParams
     int protect_static;
     float field_t;
     int bicubic;
+    int wide; // 0: 8-bit NV12, 1: 10-bit P010 in 16-bit words
 };
 
 kernel void fill_timestep(
@@ -620,22 +623,33 @@ kernel void rife_warp2d(
     }
 }
 
-inline float load_y_net(device const uchar *y_data, int w, int h, int x, int y)
+inline float load_y_net(device const uchar *y_data, int w, int h, int x, int y, int wide)
 {
     x = min(x, w - 1);
     y = min(y, h - 1);
-    return float(y_data[y * w + x]);
+    int i = y * w + x;
+    if (wide != 0)
+    {
+        device const ushort *words = reinterpret_cast<device const ushort *>(y_data);
+        return float(words[i]) * (1.0f / 256.0f);
+    }
+    return float(y_data[i]);
 }
 
-inline float2 load_uv_net(device const uchar2 *uv_data, int cw, int cx, int cy)
+inline float2 load_uv_net(device const uchar *uv_data, int cw, int cx, int cy, int wide)
 {
-    uchar2 v = uv_data[cy * cw + cx];
-    return float2(float(v.x), float(v.y));
+    int i = cy * cw + cx;
+    if (wide != 0)
+    {
+        device const ushort *words = reinterpret_cast<device const ushort *>(uv_data);
+        return float2(float(words[2 * i]), float(words[2 * i + 1])) * (1.0f / 256.0f);
+    }
+    return float2(float(uv_data[2 * i]), float(uv_data[2 * i + 1]));
 }
 
 kernel void nv12_to_net(
     device const uchar *y_data [[buffer(0)]],
-    device const uchar2 *uv_data [[buffer(1)]],
+    device const uchar *uv_data [[buffer(1)]],
     device half *top_blob_data [[buffer(2)]],
     constant Nv12ToNetParams &p [[buffer(3)]],
     uint2 gid [[thread_position_in_grid]])
@@ -657,7 +671,7 @@ kernel void nv12_to_net(
     float yv = 0.0f;
     for (int by = 0; by < p.k; by++)
         for (int bx = 0; bx < p.k; bx++)
-            yv += load_y_net(y_data, p.w, p.h, gx * p.k + bx, gy * p.k + by);
+            yv += load_y_net(y_data, p.w, p.h, gx * p.k + bx, gy * p.k + by, p.wide);
     yv /= float(p.k * p.k);
 
     int cw = p.w / 2;
@@ -673,8 +687,8 @@ kernel void nv12_to_net(
     int cy1 = clamp(cy0 + 1, 0, ch - 1);
     cx0 = clamp(cx0, 0, cw - 1);
     cy0 = clamp(cy0, 0, ch - 1);
-    float2 uv = mix(mix(load_uv_net(uv_data, cw, cx0, cy0), load_uv_net(uv_data, cw, cx1, cy0), ax),
-                    mix(load_uv_net(uv_data, cw, cx0, cy1), load_uv_net(uv_data, cw, cx1, cy1), ax), ay);
+    float2 uv = mix(mix(load_uv_net(uv_data, cw, cx0, cy0, p.wide), load_uv_net(uv_data, cw, cx1, cy0, p.wide), ax),
+                    mix(load_uv_net(uv_data, cw, cx0, cy1, p.wide), load_uv_net(uv_data, cw, cx1, cy1, p.wide), ax), ay);
 
     float yn;
     float cb;
@@ -695,9 +709,16 @@ kernel void nv12_to_net(
     float3 rgb;
     if (p.matrix == 0)
         rgb = float3(yn + 1.5748f * cr, yn - 0.187324f * cb - 0.468124f * cr, yn + 1.8556f * cb);
+    else if (p.matrix == 2)
+        rgb = float3(yn + 1.4746f * cr, yn - 0.164553f * cb - 0.571353f * cr, yn + 1.8814f * cb);
     else
         rgb = float3(yn + 1.402f * cr, yn - 0.344136f * cb - 0.714136f * cr, yn + 1.772f * cb);
     rgb = clamp(rgb, 0.0f, 1.0f);
+    if (p.pq != 0)
+    {
+        // Keep SDR in the lower range for a network trained on SDR; this tensor is used only for motion.
+        rgb = mix(rgb * 1.5f, 0.75f + (rgb - 0.5f) * 0.5f, step(float3(0.5f), rgb));
+    }
 
     top_blob_data[gi] = half(rgb.x);
     top_blob_data[p.outcstep + gi] = half(rgb.y);
@@ -755,17 +776,28 @@ inline void sample_field(device const half *field_data, constant SynthesizeParam
     m = (w0 + w1) > 0.00001f ? w0 / (w0 + w1) : 0.5f;
 }
 
-inline float y_at(device const uchar *y_data, int w, int h, int x, int y)
+inline float y_at(device const uchar *y_data, int w, int h, int x, int y, int wide)
 {
-    return float(y_data[clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1)]);
+    int i = clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1);
+    if (wide != 0)
+    {
+        device const ushort *words = reinterpret_cast<device const ushort *>(y_data);
+        return float(words[i]) * (1.0f / 256.0f);
+    }
+    return float(y_data[i]);
 }
 
-inline float2 uv_at(device const uchar2 *uv_data, int w, int h, int cx, int cy)
+inline float2 uv_at(device const uchar *uv_data, int w, int h, int cx, int cy, int wide)
 {
     int cw = w / 2;
     int ch = h / 2;
-    uchar2 v = uv_data[clamp(cy, 0, ch - 1) * cw + clamp(cx, 0, cw - 1)];
-    return float2(float(v.x), float(v.y));
+    int i = clamp(cy, 0, ch - 1) * cw + clamp(cx, 0, cw - 1);
+    if (wide != 0)
+    {
+        device const ushort *words = reinterpret_cast<device const ushort *>(uv_data);
+        return float2(float(words[2 * i]), float(words[2 * i + 1])) * (1.0f / 256.0f);
+    }
+    return float2(float(uv_data[2 * i]), float(uv_data[2 * i + 1]));
 }
 
 inline float4 cubic_weights(float f)
@@ -784,8 +816,8 @@ inline float sample_luma(device const uchar *y_data, constant SynthesizeParams &
     float2 a = pos - float2(i);
     if (p.bicubic == 0)
     {
-        return mix(mix(y_at(y_data, p.w, p.h, i.x, i.y), y_at(y_data, p.w, p.h, i.x + 1, i.y), a.x),
-                   mix(y_at(y_data, p.w, p.h, i.x, i.y + 1), y_at(y_data, p.w, p.h, i.x + 1, i.y + 1), a.x), a.y);
+        return mix(mix(y_at(y_data, p.w, p.h, i.x, i.y, p.wide), y_at(y_data, p.w, p.h, i.x + 1, i.y, p.wide), a.x),
+                   mix(y_at(y_data, p.w, p.h, i.x, i.y + 1, p.wide), y_at(y_data, p.w, p.h, i.x + 1, i.y + 1, p.wide), a.x), a.y);
     }
     float4 wx = cubic_weights(a.x);
     float4 wy = cubic_weights(a.y);
@@ -797,7 +829,7 @@ inline float sample_luma(device const uchar *y_data, constant SynthesizeParams &
         float row = 0.0f;
         for (int dx = -1; dx <= 2; dx++)
         {
-            float v = y_at(y_data, p.w, p.h, i.x + dx, i.y + dy);
+            float v = y_at(y_data, p.w, p.h, i.x + dx, i.y + dy, p.wide);
             row += wx[dx + 1] * v;
             if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1)
             {
@@ -810,18 +842,24 @@ inline float sample_luma(device const uchar *y_data, constant SynthesizeParams &
     return clamp(sum, lo, hi);
 }
 
-inline float2 sample_chroma(device const uchar2 *uv_data, int w, int h, float2 pos)
+inline float2 sample_chroma(device const uchar *uv_data, int w, int h, float2 pos, int wide)
 {
     float2 c = float2(pos.x * 0.5f, (pos.y - 0.5f) * 0.5f);
     int2 i = int2(floor(c));
     float2 a = c - float2(i);
-    return mix(mix(uv_at(uv_data, w, h, i.x, i.y), uv_at(uv_data, w, h, i.x + 1, i.y), a.x),
-               mix(uv_at(uv_data, w, h, i.x, i.y + 1), uv_at(uv_data, w, h, i.x + 1, i.y + 1), a.x), a.y);
+    return mix(mix(uv_at(uv_data, w, h, i.x, i.y, wide), uv_at(uv_data, w, h, i.x + 1, i.y, wide), a.x),
+               mix(uv_at(uv_data, w, h, i.x, i.y + 1, wide), uv_at(uv_data, w, h, i.x + 1, i.y + 1, wide), a.x), a.y);
 }
 
 inline uint to_byte(float v)
 {
     return uint(clamp(floor(v + 0.5f), 0.0f, 255.0f));
+}
+
+// A value on the 8-bit scale as a P010 word: rounded to 10 bits, in the upper bits.
+inline uint to_p010(float v)
+{
+    return uint(clamp(floor(v * 4.0f + 0.5f), 0.0f, 1023.0f)) << 6u;
 }
 
 inline float static_weight(device const uchar *y0_data, device const uchar *y1_data, constant SynthesizeParams &p,
@@ -849,18 +887,18 @@ inline float static_weight(device const uchar *y0_data, device const uchar *y1_d
     for (int i = 0; i < 5; i++)
     {
         int2 q = base + taps[i];
-        float a = (i == 0) ? centre_a : y_at(y0_data, p.w, p.h, q.x, q.y);
-        float b = (i == 0) ? centre_b : y_at(y1_data, p.w, p.h, q.x, q.y);
+        float a = (i == 0) ? centre_a : y_at(y0_data, p.w, p.h, q.x, q.y, p.wide);
+        float b = (i == 0) ? centre_b : y_at(y1_data, p.w, p.h, q.x, q.y, p.wide);
         float difference = abs(a - b);
         float weight = (i == 0) ? 1.0f : 1.0f - clamp((difference - STATIC_LEVEL) / STATIC_LEVEL_RANGE, 0.0f, 1.0f);
         if (weight <= 0.0f)
             continue;
         weight_sum += weight;
         in_place += weight * difference;
-        along_motion += weight * abs(y_at(y0_data, p.w, p.h, moved0.x + taps[i].x, moved0.y + taps[i].y)
-                                     - y_at(y1_data, p.w, p.h, moved1.x + taps[i].x, moved1.y + taps[i].y));
-        carried += weight * 0.5f * (abs(a - y_at(y1_data, p.w, p.h, q.x + travel.x, q.y + travel.y))
-                                    + abs(b - y_at(y0_data, p.w, p.h, q.x - travel.x, q.y - travel.y)));
+        along_motion += weight * abs(y_at(y0_data, p.w, p.h, moved0.x + taps[i].x, moved0.y + taps[i].y, p.wide)
+                                     - y_at(y1_data, p.w, p.h, moved1.x + taps[i].x, moved1.y + taps[i].y, p.wide));
+        carried += weight * 0.5f * (abs(a - y_at(y1_data, p.w, p.h, q.x + travel.x, q.y + travel.y, p.wide))
+                                    + abs(b - y_at(y0_data, p.w, p.h, q.x - travel.x, q.y - travel.y, p.wide)));
     }
     float against_motion = max(along_motion, carried) / weight_sum;
     float better = clamp(((against_motion - in_place / weight_sum) - STATIC_MARGIN) / STATIC_RANGE, 0.0f, 1.0f);
@@ -871,9 +909,9 @@ inline float static_weight(device const uchar *y0_data, device const uchar *y1_d
 kernel void robzfg_synthesize(
     device const half *field_data [[buffer(0)]],
     device const uchar *y0_data [[buffer(1)]],
-    device const uchar2 *uv0_data [[buffer(2)]],
+    device const uchar *uv0_data [[buffer(2)]],
     device const uchar *y1_data [[buffer(3)]],
-    device const uchar2 *uv1_data [[buffer(4)]],
+    device const uchar *uv1_data [[buffer(4)]],
     device uint *oy_data [[buffer(5)]],
     device uint *ouv_data [[buffer(6)]],
     constant SynthesizeParams &p [[buffer(7)]],
@@ -887,10 +925,31 @@ kernel void robzfg_synthesize(
         return;
 
     int x0 = gx * 4;
-    device const uint *y0_words = reinterpret_cast<device const uint *>(y0_data);
-    device const uint *y1_words = reinterpret_cast<device const uint *>(y1_data);
-    uint y0_word = y0_words[gy * words_per_row + gx];
-    uint y1_word = y1_words[gy * words_per_row + gx];
+
+    uint y0_word = 0u;
+    uint y1_word = 0u;
+    uint y0_w0 = 0u;
+    uint y0_w1 = 0u;
+    uint y1_w0 = 0u;
+    uint y1_w1 = 0u;
+    if (p.wide != 0)
+    {
+        // One 32-bit word holds two P010 samples; four pixels need two words per row.
+        device const uint *y0_words = reinterpret_cast<device const uint *>(y0_data);
+        device const uint *y1_words = reinterpret_cast<device const uint *>(y1_data);
+        int first = (gy * p.w + x0) / 2;
+        y0_w0 = y0_words[first];
+        y0_w1 = y0_words[first + 1];
+        y1_w0 = y1_words[first];
+        y1_w1 = y1_words[first + 1];
+    }
+    else
+    {
+        device const uint *y0_words = reinterpret_cast<device const uint *>(y0_data);
+        device const uint *y1_words = reinterpret_cast<device const uint *>(y1_data);
+        y0_word = y0_words[gy * words_per_row + gx];
+        y1_word = y1_words[gy * words_per_row + gx];
+    }
 
     float2 c_f0_0 = float2(0.0f);
     float2 c_f1_0 = float2(0.0f);
@@ -901,7 +960,7 @@ kernel void robzfg_synthesize(
     float c_m_1 = 0.5f;
     float c_sw_1 = 0.0f;
 
-    uint yword = 0u;
+    float luma[4];
     for (int i = 0; i < 4; i++)
     {
         float2 pos = float2(float(x0 + i), float(gy));
@@ -910,12 +969,24 @@ kernel void robzfg_synthesize(
         float m;
         sample_field(field_data, p, pos, f0, f1, m);
         float v = sample_luma(y0_data, p, pos + f0) * m + sample_luma(y1_data, p, pos + f1) * (1.0f - m);
-        float a0 = float((y0_word >> uint(i * 8)) & 0xFFu);
-        float b0 = float((y1_word >> uint(i * 8)) & 0xFFu);
+        float a0;
+        float b0;
+        if (p.wide != 0)
+        {
+            uint wa = (i < 2) ? y0_w0 : y0_w1;
+            uint wb = (i < 2) ? y1_w0 : y1_w1;
+            uint shift = uint((i & 1) * 16);
+            a0 = float((wa >> shift) & 0xFFFFu) * (1.0f / 256.0f);
+            b0 = float((wb >> shift) & 0xFFFFu) * (1.0f / 256.0f);
+        }
+        else
+        {
+            a0 = float((y0_word >> uint(i * 8)) & 0xFFu);
+            b0 = float((y1_word >> uint(i * 8)) & 0xFFu);
+        }
         float still = mix(a0, b0, p.t);
         float sw = static_weight(y0_data, y1_data, p, pos, f0, f1, a0, b0);
-        v = mix(v, still, sw);
-        yword |= to_byte(v) << uint(i * 8);
+        luma[i] = mix(v, still, sw);
         if (i == 0)
         {
             c_f0_0 = f0;
@@ -931,16 +1002,47 @@ kernel void robzfg_synthesize(
             c_sw_1 = sw;
         }
     }
-    oy_data[gy * words_per_row + gx] = yword;
+    if (p.wide != 0)
+    {
+        int first = (gy * p.w + x0) / 2;
+        oy_data[first] = to_p010(luma[0]) | (to_p010(luma[1]) << 16u);
+        oy_data[first + 1] = to_p010(luma[2]) | (to_p010(luma[3]) << 16u);
+    }
+    else
+    {
+        uint yword = 0u;
+        for (int i = 0; i < 4; i++)
+            yword |= to_byte(luma[i]) << uint(i * 8);
+        oy_data[gy * words_per_row + gx] = yword;
+    }
 
     if ((gy & 1) == 0)
     {
         int cy = gy / 2;
-        device const uint *uv0_words = reinterpret_cast<device const uint *>(uv0_data);
-        device const uint *uv1_words = reinterpret_cast<device const uint *>(uv1_data);
-        uint uv0_word = uv0_words[cy * words_per_row + gx];
-        uint uv1_word = uv1_words[cy * words_per_row + gx];
-        uint uvword = 0u;
+        uint uv0_word = 0u;
+        uint uv1_word = 0u;
+        uint uv0_w0 = 0u;
+        uint uv0_w1 = 0u;
+        uint uv1_w0 = 0u;
+        uint uv1_w1 = 0u;
+        if (p.wide != 0)
+        {
+            device const uint *uv0_words = reinterpret_cast<device const uint *>(uv0_data);
+            device const uint *uv1_words = reinterpret_cast<device const uint *>(uv1_data);
+            int first = cy * (p.w / 2) + gx * 2;
+            uv0_w0 = uv0_words[first];
+            uv0_w1 = uv0_words[first + 1];
+            uv1_w0 = uv1_words[first];
+            uv1_w1 = uv1_words[first + 1];
+        }
+        else
+        {
+            device const uint *uv0_words = reinterpret_cast<device const uint *>(uv0_data);
+            device const uint *uv1_words = reinterpret_cast<device const uint *>(uv1_data);
+            uv0_word = uv0_words[cy * words_per_row + gx];
+            uv1_word = uv1_words[cy * words_per_row + gx];
+        }
+        float2 chroma[2];
         for (int j = 0; j < 2; j++)
         {
             float2 pos = float2(float(x0 + j * 2), float(gy) + 0.5f);
@@ -948,17 +1050,38 @@ kernel void robzfg_synthesize(
             float2 f1 = (j == 0) ? c_f1_0 : c_f1_1;
             float m = (j == 0) ? c_m_0 : c_m_1;
             float sw = (j == 0) ? c_sw_0 : c_sw_1;
-            float2 uv = sample_chroma(uv0_data, p.w, p.h, pos + f0) * m
-                      + sample_chroma(uv1_data, p.w, p.h, pos + f1) * (1.0f - m);
-            uint shift = uint(j * 16);
-            float2 uv0_s = float2(float((uv0_word >> shift) & 0xFFu), float((uv0_word >> (shift + 8u)) & 0xFFu));
-            float2 uv1_s = float2(float((uv1_word >> shift) & 0xFFu), float((uv1_word >> (shift + 8u)) & 0xFFu));
+            float2 uv = sample_chroma(uv0_data, p.w, p.h, pos + f0, p.wide) * m
+                      + sample_chroma(uv1_data, p.w, p.h, pos + f1, p.wide) * (1.0f - m);
+            float2 uv0_s;
+            float2 uv1_s;
+            if (p.wide != 0)
+            {
+                uint wa = (j == 0) ? uv0_w0 : uv0_w1;
+                uint wb = (j == 0) ? uv1_w0 : uv1_w1;
+                uv0_s = float2(float(wa & 0xFFFFu), float(wa >> 16u)) * (1.0f / 256.0f);
+                uv1_s = float2(float(wb & 0xFFFFu), float(wb >> 16u)) * (1.0f / 256.0f);
+            }
+            else
+            {
+                uint shift = uint(j * 16);
+                uv0_s = float2(float((uv0_word >> shift) & 0xFFu), float((uv0_word >> (shift + 8u)) & 0xFFu));
+                uv1_s = float2(float((uv1_word >> shift) & 0xFFu), float((uv1_word >> (shift + 8u)) & 0xFFu));
+            }
             float2 still = mix(uv0_s, uv1_s, p.t);
-            uv = mix(uv, still, sw);
-            uvword |= to_byte(uv.x) << uint(j * 16);
-            uvword |= to_byte(uv.y) << uint(j * 16 + 8);
+            chroma[j] = mix(uv, still, sw);
         }
-        ouv_data[cy * words_per_row + gx] = uvword;
+        if (p.wide != 0)
+        {
+            // One word per Cb, Cr pair; a chroma row holds w / 2 of them.
+            int first = cy * (p.w / 2) + gx * 2;
+            ouv_data[first] = to_p010(chroma[0].x) | (to_p010(chroma[0].y) << 16u);
+            ouv_data[first + 1] = to_p010(chroma[1].x) | (to_p010(chroma[1].y) << 16u);
+        }
+        else
+        {
+            ouv_data[cy * words_per_row + gx] = to_byte(chroma[0].x) | (to_byte(chroma[0].y) << 8u)
+                | (to_byte(chroma[1].x) << 16u) | (to_byte(chroma[1].y) << 24u);
+        }
     }
 }
 )MSL";
@@ -990,6 +1113,8 @@ struct Nv12ToNetParams
 	int32_t k;
 	int32_t full_range;
 	int32_t matrix;
+	int32_t wide;
+	int32_t pq;
 };
 
 struct SynthesizeParams
@@ -1005,6 +1130,7 @@ struct SynthesizeParams
 	int32_t protect_static;
 	float field_t;
 	int32_t bicubic;
+	int32_t wide;
 };
 
 struct MetalGpuFrame
@@ -1923,6 +2049,7 @@ struct MetalRifeBackend::Impl
 	CompiledPipeline *current_pipeline = nullptr;
 
 	int padding = 32;
+	int sample_bytes = 1;
 	int divisor = 2;
 	bool protect_static = true;
 	bool sharp_sampling = true;
@@ -2038,8 +2165,8 @@ struct MetalRifeBackend::Impl
 			dropFields();
 		}
 
-		const size_t y_bytes = static_cast<size_t>(w) * h;
-		const size_t uv_bytes = static_cast<size_t>(w) * (h / 2);
+		const size_t y_bytes = static_cast<size_t>(w) * h * sample_bytes;
+		const size_t uv_bytes = static_cast<size_t>(w) * (h / 2) * sample_bytes;
 		if(!out_y_buf || out_y_buf.length != y_bytes)
 			out_y_buf = [device newBufferWithLength:y_bytes options:MTLResourceStorageModeShared];
 		if(!out_uv_buf || out_uv_buf.length != uv_bytes)
@@ -2054,8 +2181,8 @@ struct MetalRifeBackend::Impl
 
 	bool ensureFrameBuffers(MetalGpuFrame &frame, std::string *error)
 	{
-		const size_t y_bytes = static_cast<size_t>(w) * h;
-		const size_t uv_bytes = static_cast<size_t>(w) * (h / 2);
+		const size_t y_bytes = static_cast<size_t>(w) * h * sample_bytes;
+		const size_t uv_bytes = static_cast<size_t>(w) * (h / 2) * sample_bytes;
 		const size_t net_bytes = 3u * static_cast<size_t>(hp) * wp * sizeof(uint16_t);
 		if(!frame.y_buf || frame.y_buf.length != y_bytes)
 			frame.y_buf = [device newBufferWithLength:y_bytes options:MTLResourceStorageModeShared];
@@ -2093,7 +2220,9 @@ struct MetalRifeBackend::Impl
 		params.outcstep = wp * hp;
 		params.k = divisor;
 		params.full_range = color.full_range ? 1 : 0;
-		params.matrix = (color.matrix == ColorMatrix::BT709) ? 0 : 1;
+		params.matrix = color.matrix == ColorMatrix::BT2020 ? 2 : (color.matrix == ColorMatrix::BT709 ? 0 : 1);
+		params.wide = sample_bytes == 2 ? 1 : 0;
+		params.pq = color.pq ? 1 : 0;
 
 		[enc setComputePipelineState:pso_nv12_to_net];
 		[enc setBuffer:frame.y_buf offset:0 atIndex:0];
@@ -2332,11 +2461,12 @@ bool MetalRifeBackend::push(const Nv12View &frame, const ColorInfo &color, std::
 
 	@autoreleasepool
 	{
-		if(frame.width != d->w || frame.height != d->h || color != d->color)
+		if(frame.width != d->w || frame.height != d->h || color != d->color || frame.sample_bytes != d->sample_bytes)
 		{
 			d->releaseFrames();
 			d->w = frame.width;
 			d->h = frame.height;
+			d->sample_bytes = frame.sample_bytes;
 			d->nw = (d->w + d->divisor - 1) / d->divisor;
 			d->nh = (d->h + d->divisor - 1) / d->divisor;
 			d->wp = (d->nw + d->padding - 1) / d->padding * d->padding;
@@ -2372,8 +2502,8 @@ bool MetalRifeBackend::push(const Nv12View &frame, const ColorInfo &color, std::
 		if(!d->ensureFrameBuffers(d->cur, error))
 			return false;
 
-		copyPlane(static_cast<uint8_t *>(d->cur.y_buf.contents), frame.y, d->w, frame.y_stride, d->w, d->h);
-		copyPlane(static_cast<uint8_t *>(d->cur.uv_buf.contents), frame.uv, d->w, frame.uv_stride, d->w, d->h / 2);
+		copyPlane(static_cast<uint8_t *>(d->cur.y_buf.contents), frame.y, d->w * d->sample_bytes, frame.y_stride, d->w * d->sample_bytes, d->h);
+		copyPlane(static_cast<uint8_t *>(d->cur.uv_buf.contents), frame.uv, d->w * d->sample_bytes, frame.uv_stride, d->w * d->sample_bytes, d->h / 2);
 		d->pending = true;
 		return true;
 	}
@@ -2388,9 +2518,9 @@ bool MetalRifeBackend::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		setError(error, "two frames are needed before interpolating");
 		return false;
 	}
-	if(!out.valid() || out.width != d->w || out.height != d->h)
+	if(!out.valid() || out.width != d->w || out.height != d->h || out.sample_bytes != d->sample_bytes)
 	{
-		setError(error, "output frame does not match the stream size");
+		setError(error, "output frame does not match the stream size or pixel format");
 		return false;
 	}
 	if(!(t > 0.f && t < 1.f))
@@ -2507,6 +2637,7 @@ bool MetalRifeBackend::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 			sp.protect_static = d->protect_static ? 1 : 0;
 			sp.field_t = d->fields_time;
 			sp.bicubic = d->sharp_sampling ? 1 : 0;
+			sp.wide = d->sample_bytes == 2 ? 1 : 0;
 
 			[enc setComputePipelineState:d->pso_synthesize];
 			[enc setBuffer:d->fields_buf offset:0 atIndex:0];
@@ -2531,8 +2662,8 @@ bool MetalRifeBackend::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 			return false;
 		}
 
-		copyPlane(out.y, static_cast<const uint8_t *>(d->out_y_buf.contents), out.y_stride, d->w, d->w, d->h);
-		copyPlane(out.uv, static_cast<const uint8_t *>(d->out_uv_buf.contents), out.uv_stride, d->w, d->w, d->h / 2);
+		copyPlane(out.y, static_cast<const uint8_t *>(d->out_y_buf.contents), out.y_stride, d->w * d->sample_bytes, d->w * d->sample_bytes, d->h);
+		copyPlane(out.uv, static_cast<const uint8_t *>(d->out_uv_buf.contents), out.uv_stride, d->w * d->sample_bytes, d->w * d->sample_bytes, d->h / 2);
 
 		if(timing)
 			timing->total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

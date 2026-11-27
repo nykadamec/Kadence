@@ -39,6 +39,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->frame_available_cb_user = frame_available_cb_user;
 	decoder->hdr_enabled = codec == CHIAKI_CODEC_H265_HDR;
 	decoder->frames_lost = 0;
+	decoder->frames_superseded = 0;
 	decoder->frame_recovered = false;
 	memset(decoder->decoded_queue, 0, sizeof(decoder->decoded_queue));
 	memset(decoder->decoded_queue_recovered, 0, sizeof(decoder->decoded_queue_recovered));
@@ -173,7 +174,7 @@ static void chiaki_ffmpeg_decoder_enqueue_frame_locked(ChiakiFfmpegDecoder *deco
 		decoder->decoded_queue_recovered[head] = false;
 		decoder->decoded_queue_head = (head + 1) % CHIAKI_FFMPEG_DECODER_QUEUE_CAPACITY;
 		decoder->decoded_queue_count--;
-		decoder->frames_lost++;
+		decoder->frames_superseded++;
 		if(decoder->log)
 			CHIAKI_LOGW(decoder->log, "Decoded frame queue is full, dropping oldest buffered frame");
 	}
@@ -314,6 +315,15 @@ hell:
 	av_packet_free(&packet);
 	chiaki_mutex_unlock(&decoder->mutex);
 	return false;
+}
+
+CHIAKI_EXPORT int32_t chiaki_ffmpeg_decoder_take_superseded(ChiakiFfmpegDecoder *decoder)
+{
+	chiaki_mutex_lock(&decoder->mutex);
+	int32_t superseded = decoder->frames_superseded;
+	decoder->frames_superseded = 0;
+	chiaki_mutex_unlock(&decoder->mutex);
+	return superseded;
 }
 
 CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDecoder *decoder, int32_t *frames_lost)

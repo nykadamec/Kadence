@@ -205,7 +205,14 @@ static void takion_tune_socket(ChiakiTakion *takion)
 		}
 	}
 	if(applied_rcvbuf > 0)
-		CHIAKI_LOGI(takion->log, "Takion UDP SO_RCVBUF set to %d bytes", applied_rcvbuf);
+	{
+		int actual = 0;
+		socklen_t actual_size = sizeof(actual);
+		if(getsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (CHIAKI_SOCKET_BUF_TYPE)&actual, &actual_size) == 0)
+			CHIAKI_LOGI(takion->log, "Takion UDP SO_RCVBUF requested=%d actual=%d bytes", applied_rcvbuf, actual);
+		else
+			CHIAKI_LOGI(takion->log, "Takion UDP SO_RCVBUF set to %d bytes", applied_rcvbuf);
+	}
 	else
 		CHIAKI_LOGW(takion->log, "Takion failed to set SO_RCVBUF: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
 

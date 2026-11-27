@@ -317,6 +317,7 @@ struct RifeInterpolator::Impl
 	// current stream format
 	int w = 0;
 	int h = 0;
+	int sample_bytes = 1; // 1: 8-bit (NV12), 2: 10-bit in 16-bit words (P010)
 	int nw = 0; // network size without padding
 	int nh = 0;
 	int wp = 0; // network size with padding
@@ -388,8 +389,8 @@ struct RifeInterpolator::Impl
 	{
 		if(!pending_direct)
 		{
-			ncnn::Mat y_cpu(w * h / 4, (void *)pending_y.data(), (size_t)4u);
-			ncnn::Mat uv_cpu(w * h / 8, (void *)pending_uv.data(), (size_t)4u);
+			ncnn::Mat y_cpu(w * h * sample_bytes / 4, (void *)pending_y.data(), (size_t)4u);
+			ncnn::Mat uv_cpu(w * h * sample_bytes / 8, (void *)pending_uv.data(), (size_t)4u);
 			cur.release();
 			cmd.record_clone(y_cpu, cur.y, opt);
 			cmd.record_clone(uv_cpu, cur.uv, opt);
@@ -408,7 +409,7 @@ struct RifeInterpolator::Impl
 		bindings[1] = cur.uv;
 		bindings[2] = cur.net;
 
-		std::vector<ncnn::vk_constant_type> constants(10);
+		std::vector<ncnn::vk_constant_type> constants(12);
 		constants[0].i = w;
 		constants[1].i = h;
 		constants[2].i = nw;
@@ -418,7 +419,9 @@ struct RifeInterpolator::Impl
 		constants[6].i = (int)cur.net.cstep;
 		constants[7].i = divisor;
 		constants[8].i = color.full_range ? 1 : 0;
-		constants[9].i = color.matrix == ColorMatrix::BT709 ? 0 : 1;
+		constants[9].i = color.matrix == ColorMatrix::BT709 ? 0 : (color.matrix == ColorMatrix::BT2020 ? 2 : 1);
+		constants[10].i = sample_bytes == 2 ? 1 : 0;
+		constants[11].i = color.pq ? 1 : 0;
 
 		cmd.record_pipeline(nv12_to_net, bindings, constants, dispatchShape(wp, hp));
 
@@ -679,20 +682,22 @@ bool RifeInterpolator::push(const Nv12View &frame, const ColorInfo &color, std::
 		return false;
 	}
 
-	if(frame.width != d->w || frame.height != d->h || color != d->color)
+	if(frame.width != d->w || frame.height != d->h || color != d->color || frame.sample_bytes != d->sample_bytes)
 	{
 		d->releaseFrames();
 		d->w = frame.width;
 		d->h = frame.height;
+		d->sample_bytes = frame.sample_bytes;
 		d->nw = (d->w + d->divisor - 1) / d->divisor;
 		d->nh = (d->h + d->divisor - 1) / d->divisor;
 		d->wp = (d->nw + d->padding - 1) / d->padding * d->padding;
 		d->hp = (d->nh + d->padding - 1) / d->padding * d->padding;
 		d->color = color;
-		d->pending_y.assign((size_t)d->w * d->h / 4, 0);
-		d->pending_uv.assign((size_t)d->w * d->h / 8, 0);
-		d->out_y.assign((size_t)d->w * d->h / 4, 0);
-		d->out_uv.assign((size_t)d->w * d->h / 8, 0);
+		// the planes as 32-bit words: four samples to a word, or two of the wide ones
+		d->pending_y.assign((size_t)d->w * d->h * d->sample_bytes / 4, 0);
+		d->pending_uv.assign((size_t)d->w * d->h * d->sample_bytes / 8, 0);
+		d->out_y.assign((size_t)d->w * d->h * d->sample_bytes / 4, 0);
+		d->out_uv.assign((size_t)d->w * d->h * d->sample_bytes / 8, 0);
 	}
 
 	// A frame that was pushed but never used still has to reach the GPU: it is the next "previous".
@@ -712,31 +717,32 @@ bool RifeInterpolator::push(const Nv12View &frame, const ColorInfo &color, std::
 	d->cur.valid = false;
 	d->dropFields(); // a new pair needs a new motion estimate
 
-	const int y_words = d->w * d->h / 4;
-	const int uv_words = d->w * d->h / 8;
+	const int y_words = d->w * d->h * d->sample_bytes / 4;
+	const int uv_words = d->w * d->h * d->sample_bytes / 8;
 	if(d->cur.y.empty() || d->cur.y.dims != 1 || d->cur.y.w != y_words || d->cur.y.elemsize != 4u)
 		d->cur.y.create(y_words, (size_t)4u, 1, d->blob_allocator);
 	if(d->cur.uv.empty() || d->cur.uv.dims != 1 || d->cur.uv.w != uv_words || d->cur.uv.elemsize != 4u)
 		d->cur.uv.create(uv_words, (size_t)4u, 1, d->blob_allocator);
 
+	const size_t row_bytes = (size_t)d->w * d->sample_bytes;
 	const bool direct_upload = !d->cur.y.empty() && !d->cur.uv.empty()
 		&& d->cur.y.allocator && d->cur.y.allocator->mappable
 		&& d->cur.uv.allocator && d->cur.uv.allocator->mappable;
 	if(direct_upload)
 	{
 		uint8_t *dst_y = static_cast<uint8_t *>(d->cur.y.mapped_ptr());
-		if(frame.y_stride == d->w)
-			memcpy(dst_y, frame.y, (size_t)d->w * d->h);
+		if(frame.y_stride == (int)row_bytes)
+			memcpy(dst_y, frame.y, row_bytes * d->h);
 		else
 			for(int row = 0; row < d->h; row++)
-				memcpy(dst_y + (size_t)row * d->w, frame.y + (size_t)row * frame.y_stride, (size_t)d->w);
+				memcpy(dst_y + (size_t)row * row_bytes, frame.y + (size_t)row * frame.y_stride, row_bytes);
 
 		uint8_t *dst_uv = static_cast<uint8_t *>(d->cur.uv.mapped_ptr());
-		if(frame.uv_stride == d->w)
-			memcpy(dst_uv, frame.uv, (size_t)d->w * (d->h / 2));
+		if(frame.uv_stride == (int)row_bytes)
+			memcpy(dst_uv, frame.uv, row_bytes * (d->h / 2));
 		else
 			for(int row = 0; row < d->h / 2; row++)
-				memcpy(dst_uv + (size_t)row * d->w, frame.uv + (size_t)row * frame.uv_stride, (size_t)d->w);
+				memcpy(dst_uv + (size_t)row * row_bytes, frame.uv + (size_t)row * frame.uv_stride, row_bytes);
 
 		d->cur.y.allocator->flush(d->cur.y.data);
 		d->cur.uv.allocator->flush(d->cur.uv.data);
@@ -751,17 +757,17 @@ bool RifeInterpolator::push(const Nv12View &frame, const ColorInfo &color, std::
 
 	d->cur.release();
 	uint8_t *dst_y = (uint8_t *)d->pending_y.data();
-	if(frame.y_stride == d->w)
-		memcpy(dst_y, frame.y, (size_t)d->w * d->h);
+	if(frame.y_stride == (int)row_bytes)
+		memcpy(dst_y, frame.y, row_bytes * d->h);
 	else
 		for(int row = 0; row < d->h; row++)
-			memcpy(dst_y + (size_t)row * d->w, frame.y + (size_t)row * frame.y_stride, (size_t)d->w);
+			memcpy(dst_y + (size_t)row * row_bytes, frame.y + (size_t)row * frame.y_stride, row_bytes);
 	uint8_t *dst_uv = (uint8_t *)d->pending_uv.data();
-	if(frame.uv_stride == d->w)
-		memcpy(dst_uv, frame.uv, (size_t)d->w * (d->h / 2));
+	if(frame.uv_stride == (int)row_bytes)
+		memcpy(dst_uv, frame.uv, row_bytes * (d->h / 2));
 	else
 		for(int row = 0; row < d->h / 2; row++)
-			memcpy(dst_uv + (size_t)row * d->w, frame.uv + (size_t)row * frame.uv_stride, (size_t)d->w);
+			memcpy(dst_uv + (size_t)row * row_bytes, frame.uv + (size_t)row * frame.uv_stride, row_bytes);
 	d->pending = true;
 	d->pending_direct = false;
 	return true;
@@ -780,7 +786,7 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		setError(error, "two frames are needed before interpolating");
 		return false;
 	}
-	if(!out.valid() || out.width != d->w || out.height != d->h)
+	if(!out.valid() || out.width != d->w || out.height != d->h || out.sample_bytes != d->sample_bytes)
 	{
 		setError(error, "output frame does not match the stream size");
 		return false;
@@ -856,8 +862,8 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 	}
 	const ncnn::VkMat &fields = d->fields;
 
-	const int y_words = d->w * d->h / 4;
-	const int uv_words = d->w * d->h / 8;
+	const int y_words = d->w * d->h * d->sample_bytes / 4;
+	const int uv_words = d->w * d->h * d->sample_bytes / 8;
 	if(d->out_y_gpu.empty() || d->out_y_gpu.dims != 1 || d->out_y_gpu.w != y_words || d->out_y_gpu.elemsize != 4u)
 		d->out_y_gpu.create(y_words, (size_t)4u, 1, d->blob_allocator);
 	if(d->out_uv_gpu.empty() || d->out_uv_gpu.dims != 1 || d->out_uv_gpu.w != uv_words || d->out_uv_gpu.elemsize != 4u)
@@ -877,7 +883,7 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		bindings[5] = d->out_y_gpu;
 		bindings[6] = d->out_uv_gpu;
 
-		std::vector<ncnn::vk_constant_type> constants(11);
+		std::vector<ncnn::vk_constant_type> constants(12);
 		constants[0].i = d->w;
 		constants[1].i = d->h;
 		constants[2].i = d->nw;
@@ -889,6 +895,7 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		constants[8].i = d->protect_static ? 1 : 0;
 		constants[9].f = d->fields_time;
 		constants[10].i = d->sharp_sampling ? 1 : 0;
+		constants[11].i = d->sample_bytes == 2 ? 1 : 0;
 
 		cmd.record_pipeline(d->synthesize, bindings, constants, dispatchShape(d->w / 4, d->h));
 	}
@@ -906,12 +913,14 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		cmd.record_clone(d->out_uv_gpu, uv_cpu, d->opt);
 	}
 
+	const auto submitted = std::chrono::steady_clock::now();
 	if(cmd.submit_and_wait() != 0)
 	{
 		d->releaseFrames();
 		setError(error, "GPU submission failed");
 		return false;
 	}
+	const auto finished = std::chrono::steady_clock::now();
 
 	const uint8_t *src_y = nullptr;
 	const uint8_t *src_uv = nullptr;
@@ -932,19 +941,26 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		setError(error, "GPU download failed");
 		return false;
 	}
-	if(out.y_stride == d->w)
-		memcpy(out.y, src_y, (size_t)d->w * d->h);
+	const size_t row_bytes = (size_t)d->w * d->sample_bytes;
+	if(out.y_stride == (int)row_bytes)
+		memcpy(out.y, src_y, row_bytes * d->h);
 	else
 		for(int row = 0; row < d->h; row++)
-			memcpy(out.y + (size_t)row * out.y_stride, src_y + (size_t)row * d->w, (size_t)d->w);
-	if(out.uv_stride == d->w)
-		memcpy(out.uv, src_uv, (size_t)d->w * (d->h / 2));
+			memcpy(out.y + (size_t)row * out.y_stride, src_y + (size_t)row * row_bytes, row_bytes);
+	if(out.uv_stride == (int)row_bytes)
+		memcpy(out.uv, src_uv, row_bytes * (d->h / 2));
 	else
 		for(int row = 0; row < d->h / 2; row++)
-			memcpy(out.uv + (size_t)row * out.uv_stride, src_uv + (size_t)row * d->w, (size_t)d->w);
+			memcpy(out.uv + (size_t)row * out.uv_stride, src_uv + (size_t)row * row_bytes, row_bytes);
 
 	if(timing)
-		timing->total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	{
+		const auto end = std::chrono::steady_clock::now();
+		timing->total_ms = std::chrono::duration<double, std::milli>(end - start).count();
+		timing->prepare_ms = std::chrono::duration<double, std::milli>(submitted - start).count();
+		timing->gpu_ms = std::chrono::duration<double, std::milli>(finished - submitted).count();
+		timing->copy_ms = std::chrono::duration<double, std::milli>(end - finished).count();
+	}
 	return true;
 }
 

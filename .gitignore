@@ -47,3 +47,14 @@ site/
 # CMake kaynak klasorunde calistirilirsa birakan artiklar
 CMakeFiles/
 cmake_install.cmake
+
+# Robz Play: yerel paketler, tasarim kaynaklari ve ekran goruntuleri
+.DS_Store
+*.pen
+/RobzPlay.app/
+/RobzPlay.zip
+/kadence-backup-*.zip
+/kadence-export
+/gta6.jpg
+/screenshot-site*.png
+/design/
