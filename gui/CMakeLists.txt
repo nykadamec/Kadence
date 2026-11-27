@@ -56,6 +56,9 @@ set(SOURCE_FILES
 	src/systemdinhibit.cpp
 	include/framegen.h
 	src/framegen.cpp
+	include/ocrbackend.h
+	include/gametranslation.h
+	src/gametranslation.cpp
 	include/robztranslator.h
 	src/robztranslator.cpp
 	include/updatechecker.h
@@ -88,12 +91,19 @@ if(APPLE)
 		src/macMicPermission.m
 		include/macWakeSleep.h
 		src/macWakeSleep.cpp
+		# Robz Play: reading the stream's text with Apple Vision
+		src/ocr_vision.mm
 	)
-elseif(WIN32)
-	list(APPEND SOURCE_FILES
-		include/windowsWakeSleep.h
-		src/windowsWakeSleep.cpp
-	)
+	set_source_files_properties(src/ocr_vision.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+else()
+	# Robz Play: no OCR backend for this platform yet, so switching the translation on says so
+	list(APPEND SOURCE_FILES src/ocr_unsupported.cpp)
+	if(WIN32)
+		list(APPEND SOURCE_FILES
+			include/windowsWakeSleep.h
+			src/windowsWakeSleep.cpp
+		)
+	endif()
 endif()
 
 add_executable(chiaki WIN32
@@ -107,6 +117,8 @@ target_link_libraries(placebo-libav-impl PkgConfig::LIBPLACEBO FFMPEG::avcodec F
 target_link_libraries(chiaki PkgConfig::LIBPLACEBO placebo-libav-impl)
 
 target_link_libraries(chiaki chiaki-lib)
+# Robz Play: the translation converts the decoded frame to RGB before OCR
+target_link_libraries(chiaki FFMPEG::avutil FFMPEG::swscale)
 if(NOT ROBZPLAY_ENABLE_FRAMEGEN)
 	message(FATAL_ERROR "Robz Play GUI requires ROBZPLAY_ENABLE_FRAMEGEN=ON")
 endif()
@@ -154,7 +166,9 @@ if(NOT CHIAKI_ENABLE_FFMPEG_DECODER)
 	message(FATAL_ERROR "Chiaki GUI requires CHIAKI_ENABLE_FFMPEG_DECODER=ON")
 endif()
 if(APPLE)
-	target_link_libraries(chiaki "-framework AVFoundation" "-framework IOKit" "-framework CoreVideo")
+	target_link_libraries(chiaki "-framework AVFoundation" "-framework IOKit" "-framework CoreVideo"
+		# Robz Play: reading the stream's text with Apple Vision
+		"-framework Vision" "-framework CoreGraphics" "-framework Foundation")
 	set_target_properties(chiaki PROPERTIES
 		BUILD_RPATH "@executable_path/../Frameworks;/opt/homebrew/lib"
 		INSTALL_RPATH "@executable_path/../Frameworks;/opt/homebrew/lib")

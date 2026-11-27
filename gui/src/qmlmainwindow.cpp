@@ -3142,6 +3142,11 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
         return;
     presented_frames_counter.fetchAndAddRelaxed(1);
 
+    // Robz Play: a frame a few times a second is enough to read the text off the screen;
+    // the call is cheap and does nothing while the translation is off.
+    if (game_translation)
+        game_translation->submitFrame(frame.frame);
+
     if (bypass_frame_queue) {
         {
             QMutexLocker locker(&direct_frame_mutex);
@@ -4956,6 +4961,10 @@ void QmlMainWindow::doneOpenGLContextCurrent()
 
 void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 {
+    // Robz Play: the text translation reads the frames the decoder hands over. It does
+    // nothing until it is switched on, and it is off at every start.
+    game_translation = new GameTranslation(this);
+
     bypass_frame_queue = settings->GetDirectFrameMapping();
     // Robz Play: OpenGL kept after Vulkan failed to start twice in a row lasts until the next
     // version, which tries Vulkan again

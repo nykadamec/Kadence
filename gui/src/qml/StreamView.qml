@@ -34,6 +34,8 @@ Item {
         loadingView.visible ||
         cantDisplayMessage.visible ||
         networkIndicatorButton.visible ||
+        translationOverlay.visible ||
+        translationStatus.visible ||
         fpsCounter.visible ||
         menuView.visible ||
         sessionStopDialog.visible ||
@@ -394,6 +396,75 @@ Item {
             id: networkIndicatorTimer
             running: Chiaki.session?.averagePacketLoss > (Chiaki.settings.wifiDroppedNotif * 0.01)
             interval: 400
+        }
+    }
+
+    // Alt+T switches the translation on and off; the stream itself is not touched.
+    Shortcut {
+        sequence: "Alt+T"
+        onActivated: {
+            if (!Chiaki.window.translation)
+                return;
+            Chiaki.window.translation.enabled = !Chiaki.window.translation.enabled;
+            Chiaki.window.requestOverlayUpdate();
+        }
+    }
+
+    // The translated lines sit exactly over the game's own text.
+    TranslationOverlay {
+        id: translationOverlay
+        anchors.fill: parent
+        visible: Chiaki.window.translation
+                 && Chiaki.window.translation.enabled
+                 && Chiaki.window.translation.boxes.length > 0
+                 && !sessionLoading && !sessionError
+    }
+
+    // A short note when it is switched on, and the reason when it stops working.
+    Rectangle {
+        id: translationStatus
+        property bool showing: false
+        readonly property var tr: Chiaki.window ? Chiaki.window.translation : null
+        // shown even when switching on failed, so an unsupported platform says why
+        visible: showing && tr && tr.status.length > 0 && !sessionLoading && !sessionError
+        anchors {
+            left: parent.left
+            bottom: parent.bottom
+            margins: 18
+        }
+        width: translationStatusLabel.implicitWidth + 24
+        height: translationStatusLabel.implicitHeight + 12
+        radius: 8
+        color: Qt.rgba(0.078, 0.078, 0.075, 0.75)
+
+        Label {
+            id: translationStatusLabel
+            anchors.centerIn: parent
+            text: qsTr("Translation: %1").arg(translationStatus.tr ? translationStatus.tr.status : "")
+            color: "#FBF4EC"
+            font.pixelSize: 14
+        }
+
+        Timer {
+            id: translationStatusTimer
+            interval: 4000
+            onTriggered: translationStatus.showing = false
+        }
+
+        Connections {
+            target: translationStatus.tr
+            function onStatusChanged() {
+                translationStatus.showing = true;
+                translationStatusTimer.restart();
+            }
+            function onEnabledChanged() {
+                if (translationStatus.tr && translationStatus.tr.enabled) {
+                    translationStatus.showing = true;
+                    translationStatusTimer.restart();
+                } else {
+                    translationStatus.showing = false;
+                }
+            }
         }
     }
 

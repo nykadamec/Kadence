@@ -35,6 +35,8 @@ extern "C" {
 #include <vulkan/vulkan_win32.h>
 #endif
 
+#include "gametranslation.h"
+
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui);
 
 class Settings;
@@ -69,6 +71,8 @@ class QmlMainWindow : public QWindow
     Q_PROPERTY(double pendingFrameAge READ pendingFrameAge NOTIFY pendingFrameAgeChanged)
     // Robz Play: video frames handed to the renderer per second (real and generated alike)
     Q_PROPERTY(double displayFps READ displayFps NOTIFY displayFpsChanged)
+    // Robz Play: reads the text of the stream and draws its translation over the picture
+    Q_PROPERTY(GameTranslation *translation READ translation CONSTANT)
 
 public:
     enum class UpdateRequestReason {
@@ -196,6 +200,8 @@ public slots:
     void updateVulkanDeferredSwap();
     void show();
     void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
+
+    GameTranslation *translation() const { return game_translation; }
 
     AVBufferRef *vulkanHwDeviceCtx();
 
@@ -457,6 +463,8 @@ private:
     QQuickWindow *quick_window = {};
     QQuickRenderControl *quick_render = {};
     QQuickItem *quick_item = {};
+    // Robz Play: reads the text of the stream and draws its translation over the picture
+    GameTranslation *game_translation = {};
     BufferedPlaybackPacerThread *buffered_pace_thread = {};
     DeferredPresentPacerThread *present_pace_thread = {};
     DeferredSwapThread *deferred_swap_thread = {};
