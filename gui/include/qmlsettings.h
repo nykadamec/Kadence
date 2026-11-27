@@ -48,6 +48,10 @@ class QmlSettings : public QObject
     Q_PROPERTY(bool frameGenCompare READ frameGenCompare WRITE setFrameGenCompare NOTIFY frameGenCompareChanged)
     Q_PROPERTY(int frameGenFlowDivisor READ frameGenFlowDivisor WRITE setFrameGenFlowDivisor NOTIFY frameGenFlowDivisorChanged)
     Q_PROPERTY(bool frameGenAutoScale READ frameGenAutoScale WRITE setFrameGenAutoScale NOTIFY frameGenAutoScaleChanged)
+    Q_PROPERTY(bool translateEnabled READ translateEnabled WRITE setTranslateEnabled NOTIFY translateEnabledChanged)
+    Q_PROPERTY(QString translateTarget READ translateTarget WRITE setTranslateTarget NOTIFY translateTargetChanged)
+    Q_PROPERTY(QString translateSource READ translateSource WRITE setTranslateSource NOTIFY translateSourceChanged)
+    Q_PROPERTY(int translateInterval READ translateInterval WRITE setTranslateInterval NOTIFY translateIntervalChanged)
     Q_PROPERTY(bool streamerMode READ streamerMode WRITE setStreamerMode NOTIFY streamerModeChanged)
     Q_PROPERTY(float hapticOverride READ hapticOverride WRITE setHapticOverride NOTIFY hapticOverrideChanged)
     Q_PROPERTY(int displayTargetContrast READ displayTargetContrast WRITE setDisplayTargetContrast NOTIFY displayTargetContrastChanged)
@@ -231,6 +235,14 @@ public:
     void setFrameGenFlowDivisor(int divisor);
     bool frameGenAutoScale() const;
     void setFrameGenAutoScale(bool enabled);
+    bool translateEnabled() const;
+    void setTranslateEnabled(bool enabled);
+    QString translateTarget() const;
+    void setTranslateTarget(const QString &language);
+    QString translateSource() const;
+    void setTranslateSource(const QString &language);
+    int translateInterval() const;
+    void setTranslateInterval(int ms);
 
     bool streamerMode() const;
     void setStreamerMode(bool enabled);
@@ -723,6 +735,10 @@ signals:
     void frameGenCompareChanged();
     void frameGenFlowDivisorChanged();
     void frameGenAutoScaleChanged();
+    void translateEnabledChanged();
+    void translateTargetChanged();
+    void translateSourceChanged();
+    void translateIntervalChanged();
     void streamerModeChanged();
     void fpsLocalPS4Changed();
     void fpsRemotePS4Changed();

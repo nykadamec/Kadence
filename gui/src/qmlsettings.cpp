@@ -341,6 +341,58 @@ void QmlSettings::setFrameGenAutoScale(bool enabled)
     emit frameGenAutoScaleChanged();
 }
 
+bool QmlSettings::translateEnabled() const
+{
+    return settings->GetTranslateEnabled();
+}
+
+void QmlSettings::setTranslateEnabled(bool enabled)
+{
+    if (enabled == translateEnabled())
+        return;
+    settings->SetTranslateEnabled(enabled);
+    emit translateEnabledChanged();
+}
+
+QString QmlSettings::translateTarget() const
+{
+    return settings->GetTranslateTarget();
+}
+
+void QmlSettings::setTranslateTarget(const QString &language)
+{
+    if (language == translateTarget())
+        return;
+    settings->SetTranslateTarget(language);
+    emit translateTargetChanged();
+}
+
+QString QmlSettings::translateSource() const
+{
+    return settings->GetTranslateSource();
+}
+
+void QmlSettings::setTranslateSource(const QString &language)
+{
+    if (language == translateSource())
+        return;
+    settings->SetTranslateSource(language);
+    emit translateSourceChanged();
+}
+
+int QmlSettings::translateInterval() const
+{
+    return settings->GetTranslateInterval();
+}
+
+void QmlSettings::setTranslateInterval(int ms)
+{
+    if (ms == translateInterval())
+        return;
+    settings->SetTranslateInterval(ms);
+    emit translateIntervalChanged();
+}
+
 bool QmlSettings::streamerMode() const
 {
     return settings->GetStreamerMode();
@@ -2252,6 +2304,10 @@ void QmlSettings::refreshAllKeys()
     emit showStreamStatsChanged();
     emit frameGenEnabledChanged();
     emit frameGenFlowDivisorChanged();
+    emit translateEnabledChanged();
+    emit translateTargetChanged();
+    emit translateSourceChanged();
+    emit translateIntervalChanged();
     emit showFpsCounterChanged();
     emit sharpeningChanged();
     emit languageChanged();

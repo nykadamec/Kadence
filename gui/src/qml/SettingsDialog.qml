@@ -16,6 +16,24 @@ DialogView {
     }
     property int selectedConsole: SettingsDialog.Console.PS5
     property bool quitControllerMapping: true
+    // Screen translation: the order here is the order of both language menus. An empty
+    // source code means the language is detected from the picture.
+    readonly property var translateLanguages: [
+        { code: "cs", name: qsTr("Czech") },
+        { code: "sk", name: qsTr("Slovak") },
+        { code: "en", name: qsTr("English") },
+        { code: "de", name: qsTr("German") },
+        { code: "fr", name: qsTr("French") },
+        { code: "es", name: qsTr("Spanish") },
+        { code: "it", name: qsTr("Italian") },
+        { code: "pl", name: qsTr("Polish") },
+        { code: "ru", name: qsTr("Russian") },
+        { code: "uk", name: qsTr("Ukrainian") },
+        { code: "tr", name: qsTr("Turkish") },
+        { code: "ja", name: qsTr("Japanese") },
+        { code: "ko", name: qsTr("Korean") },
+        { code: "zh", name: qsTr("Chinese") }
+    ]
     // the section shown first: 0 General, 1 Video, 2 Stream, ... in the order of the list
     property int startSection: 0
     Component.onCompleted: {
@@ -823,6 +841,118 @@ DialogView {
                             font.pixelSize: 14
                             wrapMode: Text.Wrap
                             text: qsTr("(Off) Left half: the console's real frames only. Right half: with frame generation.")
+                        }
+
+                        Label {
+                            Layout.columnSpan: 3
+                            Layout.topMargin: 18
+                            text: qsTr("Screen Translation")
+                            color: "#FBF4EC"
+                            font.family: "Segoe UI"
+                            font.weight: Font.Black
+                            font.italic: true
+                            font.pixelSize: 22
+                        }
+
+                        Label {
+                            Layout.columnSpan: 3
+                            Layout.maximumWidth: 620
+                            color: "#CDBFB4"
+                            font.pixelSize: 15
+                            wrapMode: Text.Wrap
+                            text: qsTr("Reads the text on the screen while you play and draws the translation over it. Press Alt+T during a stream to switch it quickly. Currently available on macOS.")
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            text: qsTr("Screen Translation Enabled:")
+                        }
+
+                        C.CheckBox {
+                            checked: Chiaki.settings.translateEnabled
+                            onToggled: Chiaki.settings.translateEnabled = !Chiaki.settings.translateEnabled
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            color: "#A08F84"
+                            font.pixelSize: 14
+                            text: qsTr("(Off) Uses Apple Vision on macOS.")
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            text: qsTr("Game Language:")
+                        }
+
+                        C.ComboBox {
+                            Layout.preferredWidth: 400
+                            model: [qsTr("Detect language")].concat(dialog.translateLanguages.map(language => language.name))
+                            currentIndex: {
+                                const code = Chiaki.settings.translateSource;
+                                for (let i = 0; i < dialog.translateLanguages.length; ++i) {
+                                    if (dialog.translateLanguages[i].code === code)
+                                        return i + 1;
+                                }
+                                return 0;
+                            }
+                            onActivated: index => Chiaki.settings.translateSource = index === 0 ? "" : dialog.translateLanguages[index - 1].code
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            color: "#A08F84"
+                            font.pixelSize: 14
+                            text: qsTr("(Detect language)")
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            text: qsTr("Translate Into:")
+                        }
+
+                        C.ComboBox {
+                            Layout.preferredWidth: 400
+                            model: dialog.translateLanguages.map(language => language.name)
+                            currentIndex: {
+                                const code = Chiaki.settings.translateTarget;
+                                for (let i = 0; i < dialog.translateLanguages.length; ++i) {
+                                    if (dialog.translateLanguages[i].code === code)
+                                        return i;
+                                }
+                                return 0;
+                            }
+                            onActivated: index => Chiaki.settings.translateTarget = dialog.translateLanguages[index].code
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            color: "#A08F84"
+                            font.pixelSize: 14
+                            text: qsTr("(Czech)")
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            text: qsTr("Read Text Every:")
+                        }
+
+                        C.Slider {
+                            Layout.preferredWidth: 300
+                            from: 100
+                            to: 2000
+                            stepSize: 50
+                            value: Chiaki.settings.translateInterval
+                            onMoved: Chiaki.settings.translateInterval = value
+                        }
+
+                        Label {
+                            Layout.alignment: Qt.AlignLeft
+                            Layout.maximumWidth: 420
+                            color: "#A08F84"
+                            font.pixelSize: 14
+                            wrapMode: Text.Wrap
+                            text: qsTr("(350 ms) Shorter reacts faster, longer is gentler on the machine.")
                         }
 
                         Label {

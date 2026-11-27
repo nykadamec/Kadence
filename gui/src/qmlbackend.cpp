@@ -497,6 +497,23 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::debandQuickEnabledChanged, this, [this]() {
         this->window->setDebandQuickEnabled(this->settings->GetDebandQuickEnabled());
     });
+    // Robz Play: the screen translation follows its settings at once, also during a stream
+    auto apply_translation = [this]() {
+        if (!this->window || !this->window->translation())
+            return;
+        this->window->translation()->configure(this->settings->GetTranslateTarget(),
+            this->settings->GetTranslateSource(), this->settings->GetTranslateInterval());
+    };
+    auto apply_translation_enabled = [this]() {
+        if (this->window && this->window->translation())
+            this->window->translation()->setEnabled(this->settings->GetTranslateEnabled());
+    };
+    apply_translation();
+    apply_translation_enabled();
+    connect(settings_qml, &QmlSettings::translateEnabledChanged, this, apply_translation_enabled);
+    connect(settings_qml, &QmlSettings::translateTargetChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateSourceChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateIntervalChanged, this, apply_translation);
     refreshAwdlStatus();
     // the comparison view follows its switch at once, also during a stream
     framegen->setCompareSplit(settings->GetFrameGenCompare());

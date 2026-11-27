@@ -405,7 +405,10 @@ Item {
         onActivated: {
             if (!Chiaki.window.translation)
                 return;
-            Chiaki.window.translation.enabled = !Chiaki.window.translation.enabled;
+            // store it as a setting too, so the toggle in Settings and the next stream agree
+            const next = !Chiaki.window.translation.enabled;
+            Chiaki.settings.translateEnabled = next;
+            Chiaki.window.translation.enabled = next;
             Chiaki.window.requestOverlayUpdate();
         }
     }

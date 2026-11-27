@@ -6,12 +6,10 @@
 // thread reads the text with the platform OCR and the translated lines are handed to
 // TranslationOverlay.qml, which draws them where the original text was.
 //
-// Everything is optional and off by default. The settings below are read once at start;
-// there is no interface for them yet, this is the proof of concept.
+// Everything is optional and off by default. The regular settings (on/off, languages and
+// how often a frame is read) live in the settings interface; the variables below are only
+// for trying the pipeline without a console.
 //
-//   ROBZPLAY_TRANSLATE_TARGET       language to translate into (default "cs")
-//   ROBZPLAY_TRANSLATE_SOURCE       language of the game; empty means detect it
-//   ROBZPLAY_TRANSLATE_INTERVAL_MS  how often a frame is read (default 350)
 //   ROBZPLAY_TRANSLATE_TEST_IMAGE   read this picture instead of the stream and log it
 //   ROBZPLAY_TRANSLATE_TEST_EXIT    quit once that picture has been translated
 
@@ -60,6 +58,9 @@ class TranslationWorker : public QThread
 public:
 	explicit TranslationWorker(QStringList languages, QObject *parent = nullptr);
 	~TranslationWorker() override;
+
+	// Changes the languages Vision is asked to read. Called while the worker is stopped.
+	void setLanguages(const QStringList &languages);
 
 	// Takes ownership of the frame and replaces one that has not been read yet.
 	void submit(AVFrame *frame);
@@ -110,6 +111,10 @@ public:
 	QVariantList boxes() const { return boxes_; }
 	int frameWidth() const { return frame_width_; }
 	int frameHeight() const { return frame_height_; }
+
+	// Applies the values from the settings. Safe to call at any time; changing a language
+	// drops the old translations and restarts the reader.
+	void configure(const QString &target, const QString &source, int interval_ms);
 
 	// Called from the frame thread for every decoded frame. Cheap when off or throttled.
 	void submitFrame(const AVFrame *frame);

@@ -4961,9 +4961,12 @@ void QmlMainWindow::doneOpenGLContextCurrent()
 
 void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 {
-    // Robz Play: the text translation reads the frames the decoder hands over. It does
-    // nothing until it is switched on, and it is off at every start.
+    // Robz Play: the text translation reads the frames the decoder hands over. It stays off
+    // unless it is switched on in the settings (or with Alt+T during a stream).
     game_translation = new GameTranslation(this);
+    game_translation->configure(settings->GetTranslateTarget(), settings->GetTranslateSource(),
+        settings->GetTranslateInterval());
+    game_translation->setEnabled(settings->GetTranslateEnabled());
 
     bypass_frame_queue = settings->GetDirectFrameMapping();
     // Robz Play: OpenGL kept after Vulkan failed to start twice in a row lasts until the next

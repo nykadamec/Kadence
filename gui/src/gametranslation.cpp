@@ -217,6 +217,12 @@ void TranslationWorker::submit(AVFrame *frame)
 	wake_.wakeOne();
 }
 
+void TranslationWorker::setLanguages(const QStringList &languages)
+{
+	QMutexLocker locker(&mutex_);
+	languages_ = languages;
+}
+
 void TranslationWorker::submitImageFile(const QString &path)
 {
 	{
@@ -379,6 +385,44 @@ GameTranslation::~GameTranslation()
 		worker_->stop();
 		delete worker_;
 		worker_ = nullptr;
+	}
+}
+
+void GameTranslation::configure(const QString &target, const QString &source, int interval_ms)
+{
+	const QString new_target = target.isEmpty() ? QStringLiteral("cs") : target;
+	const bool language_changed = new_target != target_ || source != source_;
+
+	target_ = new_target;
+	source_ = source;
+	if (interval_ms > 0)
+		interval_us_ = static_cast<qint64>(interval_ms) * 1000;
+
+	if (!language_changed)
+		return;
+	qCInfo(robzTranslate).noquote() << QStringLiteral("translation settings: source=%1, target=%2, interval=%3 ms")
+		.arg(source.isEmpty() ? QStringLiteral("auto") : source, target_).arg(interval_ms);
+
+	// Translations already in the cache were made for the old pair of languages.
+	cache_.clear();
+	pending_texts_.clear();
+	queued_texts_.clear();
+	boxes_.clear();
+	emit boxesChanged();
+
+	const bool was_running = worker_ && worker_->isRunning();
+	if (was_running)
+		worker_->stop();
+	QStringList languages;
+	if (!source_.isEmpty())
+		languages << source_;
+	if (worker_)
+		worker_->setLanguages(languages);
+	if (was_running)
+	{
+		startWorker();
+		std::unique_ptr<OcrBackend> backend(createOcrBackend());
+		setStatus(QStringLiteral("%1 → %2").arg(backend->name(), target_));
 	}
 }
 

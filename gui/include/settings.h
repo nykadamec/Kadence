@@ -296,6 +296,15 @@ class Settings : public QObject
 		void SetFrameGenTargetFps(int fps)         { settings.setValue("settings/framegen_target_fps", fps >= 100 ? 120 : 60); }
 		bool GetFrameGenProtectStatic() const      { return settings.value("settings/framegen_protect_static", true).toBool(); }
 		void SetFrameGenProtectStatic(bool enabled) { settings.setValue("settings/framegen_protect_static", enabled); }
+		// Robz Play screen translation: off until asked for, Czech by default, source detected
+		bool GetTranslateEnabled() const           { return settings.value("settings/translate_enabled", false).toBool(); }
+		void SetTranslateEnabled(bool enabled)     { settings.setValue("settings/translate_enabled", enabled); }
+		QString GetTranslateTarget() const         { return settings.value("settings/translate_target", "cs").toString(); }
+		void SetTranslateTarget(const QString &language) { settings.setValue("settings/translate_target", language); }
+		QString GetTranslateSource() const         { return settings.value("settings/translate_source", "").toString(); }
+		void SetTranslateSource(const QString &language) { settings.setValue("settings/translate_source", language); }
+		int GetTranslateInterval() const           { return qBound(100, settings.value("settings/translate_interval", 350).toInt(), 2000); }
+		void SetTranslateInterval(int ms)          { settings.setValue("settings/translate_interval", qBound(100, ms, 2000)); }
 		// Robz Play update notices: look for a newer release, and a release not to offer again
 		bool GetUpdateCheck() const                 { return settings.value("settings/update_check", true).toBool(); }
 		void SetUpdateCheck(bool enabled)           { settings.setValue("settings/update_check", enabled); }
