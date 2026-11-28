@@ -510,6 +510,11 @@ void FrameGenStage::start(const Config &new_config, PresentFn present_fn)
 	stop_requested = false;
 	presenter_stop = false;
 	engine_ready.store(false);
+	requested_divisor.store(-1, std::memory_order_release);
+	requested_target_fps.store(0, std::memory_order_release);
+	requested_auto_scale.store(-1, std::memory_order_release);
+	requested_protect_static.store(-1, std::memory_order_release);
+	requested_enabled.store(-1, std::memory_order_release);
 	stats_unique.store(0);
 	stats_presented.store(0);
 	stat_source_fps.store(0.0);
@@ -757,6 +762,88 @@ void FrameGenStage::flushSchedule()
 
 // ---------------------------------------------------------------------------- worker
 
+// Applies changes made from the in-stream menu. Runs on the worker thread, which is the only
+// one allowed to touch Engine. A divisor of 0 (Auto) maps to the same starting point the stage
+// uses when a stream opens.
+void FrameGenStage::applyPendingSettings()
+{
+	const int divisor = requested_divisor.load(std::memory_order_acquire);
+	if(divisor >= 0)
+	{
+		requested_divisor.store(-1, std::memory_order_release);
+		config.flow_divisor = divisor;
+		if(engine && engine->ok)
+		{
+#ifdef __APPLE__
+			const int actual = divisor == 0 ? 3 : divisor;
+#else
+			const int actual = divisor == 0 ? 2 : divisor;
+#endif
+			if(engine->rife.setFlowDivisor(actual))
+			{
+				engine->divisor = actual;
+				health_divisor.store(actual);
+				engine->first_ms_avg = 0.0;
+				engine->rest_ms_avg = 0.0;
+				engine->generate_ms_avg = 0.0;
+				engine->ready_delay_ms_avg = 0.0;
+				engine->warmup_left = 3;
+			}
+		}
+		qCInfo(robzFrameGen).noquote() << QString::asprintf(
+			"Motion detail changed live to %s", motionDetailName(divisor));
+	}
+
+	const int fps = requested_target_fps.load(std::memory_order_acquire);
+	if(fps == 60 || fps == 120)
+	{
+		requested_target_fps.store(0, std::memory_order_release);
+		if((unsigned int)fps != config.target_fps)
+		{
+			config.target_fps = static_cast<unsigned int>(fps);
+			if(engine)
+				engine->timeline.reset(1000000.0 / (config.stream_fps > 0 ? (double)config.stream_fps : 60.0),
+					static_cast<unsigned int>(fps), MAX_INTERMEDIATES);
+			qCInfo(robzFrameGen).noquote() << QString::asprintf("Target frame rate changed live to %d fps", fps);
+		}
+	}
+
+	const int auto_scale = requested_auto_scale.load(std::memory_order_acquire);
+	if(auto_scale >= 0)
+	{
+		requested_auto_scale.store(-1, std::memory_order_release);
+		config.auto_scale = auto_scale != 0;
+	}
+
+	const int protect = requested_protect_static.load(std::memory_order_acquire);
+	if(protect >= 0)
+	{
+		requested_protect_static.store(-1, std::memory_order_release);
+		config.protect_static = protect != 0;
+		if(engine && engine->ok)
+			engine->rife.setProtectStatic(config.protect_static);
+	}
+
+	const int enabled = requested_enabled.load(std::memory_order_acquire);
+	if(enabled >= 0)
+	{
+		requested_enabled.store(-1, std::memory_order_release);
+		const bool on = enabled != 0;
+		if(on != config.enabled)
+		{
+			config.enabled = on;
+			if(!on)
+			{
+				flushSchedule();
+				if(engine)
+					engine->timeline.forgetPrevious();
+			}
+			qCInfo(robzFrameGen) << (on ? "Frame generation enabled live" : "Frame generation disabled live");
+			emit stateChanged();
+		}
+	}
+}
+
 void FrameGenStage::workerMain()
 {
 #if defined(__APPLE__)
@@ -816,6 +903,7 @@ void FrameGenStage::workerMain()
 	std::unique_lock<std::mutex> lock(queue_mutex);
 	while(!stop_requested)
 	{
+		applyPendingSettings();
 		if(queue.empty())
 		{
 			work_waiter.wait(lock, 250000);

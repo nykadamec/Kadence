@@ -33,6 +33,8 @@ public:
 	void reset();
 	bool setFlowDivisor(int flow_divisor);
 	int flowDivisor() const;
+	void setProtectStatic(bool protect);
+	bool protectStatic() const;
 
 	bool ready() const;
 	bool push(const Nv12View &frame, const ColorInfo &color, std::string *error = nullptr);

@@ -1113,7 +1113,7 @@ Item {
                             }
 
                             Label {
-                                text: qsTr("(from next connection)")
+                                text: qsTr("(upscale: next connection)")
                                 color: "#A08F84"
                                 font.pixelSize: 12
                             }

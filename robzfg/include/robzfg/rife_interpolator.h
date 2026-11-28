@@ -100,6 +100,11 @@ public:
 	bool setFlowDivisor(int flow_divisor);
 	int flowDivisor() const;
 
+	// Keeps fixed picture elements (HUD text, map frame) in place. Takes effect on the next
+	// synthesized frame; the model does not need to be reloaded.
+	void setProtectStatic(bool protect);
+	bool protectStatic() const;
+
 private:
 	struct Impl;
 	std::unique_ptr<Impl> d;

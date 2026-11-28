@@ -656,6 +656,28 @@ int RifeInterpolator::flowDivisor() const
 	return d->divisor;
 }
 
+void RifeInterpolator::setProtectStatic(bool protect)
+{
+#ifdef __APPLE__
+	if(d->use_metal)
+	{
+		if(d->metal)
+			d->metal->setProtectStatic(protect);
+		return;
+	}
+#endif
+	d->protect_static = protect;
+}
+
+bool RifeInterpolator::protectStatic() const
+{
+#ifdef __APPLE__
+	if(d->use_metal && d->metal)
+		return d->metal->protectStatic();
+#endif
+	return d->protect_static;
+}
+
 bool RifeInterpolator::ready() const
 {
 #ifdef __APPLE__

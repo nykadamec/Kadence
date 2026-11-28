@@ -2441,6 +2441,16 @@ int MetalRifeBackend::flowDivisor() const
 	return d->divisor;
 }
 
+void MetalRifeBackend::setProtectStatic(bool protect)
+{
+	d->protect_static = protect;
+}
+
+bool MetalRifeBackend::protectStatic() const
+{
+	return d->protect_static;
+}
+
 bool MetalRifeBackend::ready() const
 {
 	return d->inited && d->prev.valid && (d->cur.valid || d->pending);

@@ -97,6 +97,14 @@ public:
 	void setCompareSplit(bool on) { compare_split.store(on); }
 	void setCompareLabels(const QString &left_label, const QString &right_label);
 
+	// Live changes from the in-stream menu. The worker picks up each request on its next
+	// iteration, so no call ever touches its state from another thread.
+	Q_INVOKABLE void setFlowDivisor(int divisor) { requested_divisor.store(qBound(0, divisor, 4), std::memory_order_release); }
+	Q_INVOKABLE void setTargetFps(unsigned int fps) { requested_target_fps.store(fps >= 100 ? 120 : 60, std::memory_order_release); }
+	Q_INVOKABLE void setAutoScale(bool enabled) { requested_auto_scale.store(enabled ? 1 : 0, std::memory_order_release); }
+	Q_INVOKABLE void setProtectStatic(bool enabled) { requested_protect_static.store(enabled ? 1 : 0, std::memory_order_release); }
+	Q_INVOKABLE void setEnabledLive(bool enabled) { requested_enabled.store(enabled ? 1 : 0, std::memory_order_release); }
+
 	// What the stage did since the last call; the counters start over. Robz Play writes it to
 	// the log once a minute, so stutter nobody was watching can be read afterwards. Safe to
 	// call from any thread.
@@ -174,6 +182,7 @@ private:
 
 	void workerMain();
 	void presenterMain();
+	void applyPendingSettings();
 	void process(Item &item);
 	void reviewFit(double limit_us);
 	void noteGenerateCost(double total_ms, double cadence_us, uint64_t now_us);
@@ -203,6 +212,13 @@ private:
 	std::deque<Scheduled> scheduled;
 	Waiter present_waiter;
 	bool presenter_stop = false;
+
+	// pending live changes from the in-stream menu (-1 / 0 means no request)
+	std::atomic<int> requested_divisor{-1};
+	std::atomic<int> requested_target_fps{0};
+	std::atomic<int> requested_auto_scale{-1};
+	std::atomic<int> requested_protect_static{-1};
+	std::atomic<int> requested_enabled{-1};
 
 	// comparison view (see setCompareSplit)
 	std::atomic<bool> compare_split{false};

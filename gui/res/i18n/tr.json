@@ -91,6 +91,7 @@
  "(console setting)": "(konsol ayarı)",
  "(from next connection)": "(sonraki bağlantıdan itibaren)",
  "(no)": "(hayır)",
+ "(upscale: next connection)": "(yükseltme: sonraki bağlantıdan itibaren)",
  "* Defaults in () to right of value or marked with (Default)": "* Varsayılanlar değerin sağında () içinde ya da (Varsayılan) etiketiyle gösterilir",
  "--profile=": "--profile=",
  "1 · Sign in in the browser": "1 · Tarayıcıda giriş yap",

@@ -524,6 +524,29 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::languageChanged, this, [this]() {
         framegen->setCompareLabels(tr("%1 FPS · without frame generation"), tr("%1 FPS · Robz Play"));
     });
+    // Robz Play: the new in-stream menu controls take effect without reconnecting.
+    connect(settings_qml, &QmlSettings::frameGenFlowDivisorChanged, this, [this]() {
+        framegen->setFlowDivisor(this->settings->GetFrameGenFlowDivisor());
+    });
+    connect(settings_qml, &QmlSettings::frameGenTargetFpsChanged, this, [this]() {
+        framegen->setTargetFps(static_cast<unsigned int>(this->settings->GetFrameGenTargetFps()));
+    });
+    connect(settings_qml, &QmlSettings::frameGenAutoScaleChanged, this, [this]() {
+        framegen->setAutoScale(this->settings->GetFrameGenAutoScale());
+    });
+    connect(settings_qml, &QmlSettings::frameGenProtectStaticChanged, this, [this]() {
+        framegen->setProtectStatic(this->settings->GetFrameGenProtectStatic());
+    });
+    connect(settings_qml, &QmlSettings::frameGenEnabledChanged, this, [this]() {
+        const bool enabled = this->settings->GetFrameGenEnabled();
+        // With zero-copy the decoder leaves frames on the GPU, which the framegen engine
+        // cannot read. Switching it on then has to wait for the next connection.
+        if (enabled && !disable_zero_copy) {
+            qCWarning(chiakiGui) << "Frame generation cannot be switched on live while zero-copy is active; it will start with the next connection";
+            return;
+        }
+        framegen->setEnabledLive(enabled);
+    });
     if (qEnvironmentVariableIsSet("ROBZPLAY_FRAMEGEN_SELFTEST")) {
         FrameGenStage::Config selftest_config;
         selftest_config.enabled = true;
