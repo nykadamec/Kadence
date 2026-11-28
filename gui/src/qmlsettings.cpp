@@ -183,6 +183,17 @@ void QmlSettings::setDebandQuickEnabled(bool enabled)
     emit debandQuickEnabledChanged();
 }
 
+int QmlSettings::superResolution() const
+{
+    return settings->GetSuperResolution();
+}
+
+void QmlSettings::setSuperResolution(int mode)
+{
+    settings->SetSuperResolution(mode);
+    emit superResolutionChanged();
+}
+
 bool QmlSettings::macAwdlGuardEnabled() const
 {
     return settings->GetMacAwdlGuardEnabled();
@@ -2310,6 +2321,7 @@ void QmlSettings::refreshAllKeys()
     emit translateIntervalChanged();
     emit showFpsCounterChanged();
     emit sharpeningChanged();
+    emit superResolutionChanged();
     emit languageChanged();
     emit communityJoinedChanged();
     emit frameGenTargetFpsChanged();

@@ -16,7 +16,7 @@ Item {
     property bool sessionLoading: true
     property list<Item> restoreFocusItems
     readonly property bool useSeparateMenuWindow: Chiaki.window.runtimeRendererBackend === 1
-    readonly property int streamMenuHeight: 200
+    readonly property int streamMenuHeight: 250
     readonly property bool fpsCounterVisible: Chiaki.settings.showFpsCounter && Chiaki.session && !(menuController.open || menuController.closing) && !sessionLoading && !sessionError && !(Chiaki.settings.audioVideoDisabled & 0x02)
     readonly property bool streamStatsVisible: Chiaki.settings.showStreamStats && Chiaki.session && !(menuController.open || menuController.closing) && !sessionLoading && !sessionError && !(Chiaki.settings.audioVideoDisabled & 0x02)
     property int separateMenuX: 0
@@ -681,7 +681,7 @@ Item {
                     rightMargin: 20
                     bottomMargin: 18
                 }
-                height: 142
+                height: 184
                 radius: 18
                 color: "#F2171312"
                 border.color: "#3B302B"
@@ -915,6 +915,7 @@ Item {
                                 KeyNavigation.left: sharpenButton
                                 KeyNavigation.right: highQualityButton
                                 KeyNavigation.up: muteButton
+                                KeyNavigation.down: frameGenToggleButton
                                 Keys.onReturnPressed: toggled()
                                 Keys.onEscapePressed: menuController.close()
                             }
@@ -931,6 +932,7 @@ Item {
                                 KeyNavigation.left: defaultButton
                                 KeyNavigation.right: highQualitySpatialButton
                                 KeyNavigation.up: muteButton
+                                KeyNavigation.down: frameGenToggleButton
                                 Keys.onReturnPressed: toggled()
                                 Keys.onEscapePressed: menuController.close()
                             }
@@ -947,6 +949,7 @@ Item {
                                 KeyNavigation.left: highQualityButton
                                 KeyNavigation.right: highQualityAdvancedSpatialButton
                                 KeyNavigation.up: muteButton
+                                KeyNavigation.down: frameGenToggleButton
                                 Keys.onReturnPressed: toggled()
                                 Keys.onEscapePressed: menuController.close()
                             }
@@ -963,6 +966,7 @@ Item {
                                 KeyNavigation.left: highQualitySpatialButton
                                 KeyNavigation.right: customButton
                                 KeyNavigation.up: muteButton
+                                KeyNavigation.down: frameGenToggleButton
                                 Keys.onReturnPressed: toggled()
                                 Keys.onEscapePressed: menuController.close()
                             }
@@ -980,6 +984,7 @@ Item {
                                 KeyNavigation.left: highQualityAdvancedSpatialButton
                                 KeyNavigation.right: displaySettingsButton
                                 KeyNavigation.up: muteButton
+                                KeyNavigation.down: frameGenToggleButton
                                 Keys.onReturnPressed: toggled()
                                 Keys.onEscapePressed: menuController.close()
                             }
@@ -994,9 +999,10 @@ Item {
                                     if(Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom)
                                         placeboSettingsButton;
                                     else
-                                        displaySettingsButton;
+                                        frameGenToggleButton;
                                 }
                                 KeyNavigation.up: muteButton
+                                KeyNavigation.down: frameGenToggleButton
                                 Keys.onReturnPressed: {
                                     menuController.close();
                                     clicked();
@@ -1010,13 +1016,106 @@ Item {
                                 checkable: false
                                 onClicked: root.openPlaceboSettings()
                                 KeyNavigation.left: displaySettingsButton
+                                KeyNavigation.right: frameGenToggleButton
                                 KeyNavigation.up: muteButton
+                                KeyNavigation.down: frameGenToggleButton
                                 visible: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom
                                 Keys.onReturnPressed: {
                                     menuController.close();
                                     clicked();
                                 }
                                 Keys.onEscapePressed: menuController.close()
+                            }
+                        }
+
+                        // frame generation speed, HUD protection and AI upscaling
+                        RowLayout {
+                            spacing: 8
+
+                            Label {
+                                text: qsTr("Frame generation")
+                                color: "#CDBFB4"
+                                font.pixelSize: 14
+                            }
+
+                            MenuButton {
+                                id: frameGenToggleButton
+                                text: qsTr("FG: %1").arg(Chiaki.settings.frameGenEnabled ? qsTr("On") : qsTr("Off"))
+                                checkable: true
+                                checked: Chiaki.settings.frameGenEnabled
+                                onToggled: Chiaki.settings.frameGenEnabled = !Chiaki.settings.frameGenEnabled
+                                KeyNavigation.left: superResButton
+                                KeyNavigation.right: targetFpsButton
+                                KeyNavigation.up: defaultButton
+                                Keys.onReturnPressed: toggled()
+                                Keys.onEscapePressed: menuController.close()
+                            }
+
+                            MenuButton {
+                                id: targetFpsButton
+                                text: qsTr("Target: %1 FPS").arg(Chiaki.settings.frameGenTargetFps)
+                                onClicked: Chiaki.settings.frameGenTargetFps = Chiaki.settings.frameGenTargetFps === 60 ? 120 : 60
+                                KeyNavigation.left: frameGenToggleButton
+                                KeyNavigation.right: motionDetailButton
+                                KeyNavigation.up: highQualityButton
+                                Keys.onReturnPressed: clicked()
+                                Keys.onEscapePressed: menuController.close()
+                            }
+
+                            MenuButton {
+                                id: motionDetailButton
+                                readonly property int mode: Math.max(0, Math.min(4, Chiaki.settings.frameGenFlowDivisor))
+                                text: qsTr("Motion: %1").arg([qsTr("Auto"), qsTr("High"), qsTr("Balanced"), qsTr("Performance"), qsTr("Fast")][mode])
+                                onClicked: Chiaki.settings.frameGenFlowDivisor = (mode + 1) % 5
+                                KeyNavigation.left: targetFpsButton
+                                KeyNavigation.right: hudButton
+                                KeyNavigation.up: highQualitySpatialButton
+                                Keys.onReturnPressed: clicked()
+                                Keys.onEscapePressed: menuController.close()
+                            }
+
+                            MenuButton {
+                                id: hudButton
+                                text: qsTr("HUD: %1").arg(Chiaki.settings.frameGenProtectStatic ? qsTr("Steady") : qsTr("Off"))
+                                checkable: true
+                                checked: Chiaki.settings.frameGenProtectStatic
+                                onToggled: Chiaki.settings.frameGenProtectStatic = !Chiaki.settings.frameGenProtectStatic
+                                KeyNavigation.left: motionDetailButton
+                                KeyNavigation.right: autoScaleButton
+                                KeyNavigation.up: highQualityAdvancedSpatialButton
+                                Keys.onReturnPressed: toggled()
+                                Keys.onEscapePressed: menuController.close()
+                            }
+
+                            MenuButton {
+                                id: autoScaleButton
+                                text: qsTr("Auto-scale: %1").arg(Chiaki.settings.frameGenAutoScale ? qsTr("On") : qsTr("Off"))
+                                checkable: true
+                                checked: Chiaki.settings.frameGenAutoScale
+                                onToggled: Chiaki.settings.frameGenAutoScale = !Chiaki.settings.frameGenAutoScale
+                                KeyNavigation.left: hudButton
+                                KeyNavigation.right: superResButton
+                                KeyNavigation.up: customButton
+                                Keys.onReturnPressed: toggled()
+                                Keys.onEscapePressed: menuController.close()
+                            }
+
+                            MenuButton {
+                                id: superResButton
+                                readonly property int mode: Math.max(0, Math.min(4, Chiaki.settings.superResolution))
+                                text: qsTr("SR: %1").arg([qsTr("Off"), qsTr("Auto"), qsTr("1080p"), qsTr("1440p"), qsTr("4K")][mode])
+                                onClicked: Chiaki.settings.superResolution = (mode + 1) % 5
+                                KeyNavigation.left: autoScaleButton
+                                KeyNavigation.right: muteButton
+                                KeyNavigation.up: displaySettingsButton
+                                Keys.onReturnPressed: clicked()
+                                Keys.onEscapePressed: menuController.close()
+                            }
+
+                            Label {
+                                text: qsTr("(from next connection)")
+                                color: "#A08F84"
+                                font.pixelSize: 12
                             }
                         }
                     }

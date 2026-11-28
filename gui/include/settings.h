@@ -296,6 +296,11 @@ class Settings : public QObject
 		void SetFrameGenTargetFps(int fps)         { settings.setValue("settings/framegen_target_fps", fps >= 100 ? 120 : 60); }
 		bool GetFrameGenProtectStatic() const      { return settings.value("settings/framegen_protect_static", true).toBool(); }
 		void SetFrameGenProtectStatic(bool enabled) { settings.setValue("settings/framegen_protect_static", enabled); }
+		// Robz Play AI Super Resolution (upscale):
+		//   0 = Off, 1 = Auto (next step above the stream resolution),
+		//   2 = 1080p, 3 = 1440p, 4 = 4K. Off by default until the model is bundled.
+		int GetSuperResolution() const             { return qBound(0, settings.value("settings/super_resolution", 0).toInt(), 4); }
+		void SetSuperResolution(int mode)           { settings.setValue("settings/super_resolution", qBound(0, mode, 4)); }
 		// Robz Play screen translation: off until asked for, Czech by default, source detected
 		bool GetTranslateEnabled() const           { return settings.value("settings/translate_enabled", false).toBool(); }
 		void SetTranslateEnabled(bool enabled)     { settings.setValue("settings/translate_enabled", enabled); }

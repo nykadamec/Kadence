@@ -83,14 +83,17 @@ Window {
             color: "#241E1B"
         }
 
-        RowLayout {
+        ColumnLayout {
             anchors {
                 left: parent.left
                 bottom: parent.bottom
                 leftMargin: 30
                 bottomMargin: 40
             }
-            spacing: 0
+            spacing: 12
+
+            RowLayout {
+                spacing: 0
 
             ToolButton {
                 id: closeButton
@@ -235,6 +238,7 @@ Window {
                 }
                 KeyNavigation.left: stretchButton
                 KeyNavigation.right: highQualityButton
+                KeyNavigation.down: fgToggleButton
                 Keys.onReturnPressed: toggled()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }
@@ -322,7 +326,7 @@ Window {
                 icon.source: "qrc:/icons/settings-20px.svg"
                 onClicked: streamMenuWindow.displaySettingsRequested()
                 KeyNavigation.left: customButton
-                KeyNavigation.right: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom ? placeboSettingsButton : displaySettingsButton
+                KeyNavigation.right: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom ? placeboSettingsButton : fgToggleButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }
@@ -336,8 +340,95 @@ Window {
                 visible: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom
                 onClicked: streamMenuWindow.placeboSettingsRequested()
                 KeyNavigation.left: displaySettingsButton
+                KeyNavigation.right: fgToggleButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
+            }
+            }
+
+            // second row: frame generation speed, HUD protection and AI upscaling
+            RowLayout {
+                spacing: 8
+
+                ToolButton {
+                    id: fgToggleButton
+                    text: qsTr("FG: %1").arg(Chiaki.settings.frameGenEnabled ? qsTr("On") : qsTr("Off"))
+                    padding: 10
+                    checkable: true
+                    checked: Chiaki.settings.frameGenEnabled
+                    onToggled: Chiaki.settings.frameGenEnabled = !Chiaki.settings.frameGenEnabled
+                    KeyNavigation.left: srButton
+                    KeyNavigation.right: targetButton
+                    KeyNavigation.up: defaultButton
+                    Keys.onReturnPressed: toggled()
+                    Keys.onEscapePressed: streamMenuWindow.closeRequested()
+                }
+
+                ToolButton {
+                    id: targetButton
+                    text: qsTr("Target: %1 FPS").arg(Chiaki.settings.frameGenTargetFps)
+                    padding: 10
+                    onClicked: Chiaki.settings.frameGenTargetFps = Chiaki.settings.frameGenTargetFps === 60 ? 120 : 60
+                    KeyNavigation.left: fgToggleButton
+                    KeyNavigation.right: motionButton
+                    KeyNavigation.up: defaultButton
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEscapePressed: streamMenuWindow.closeRequested()
+                }
+
+                ToolButton {
+                    id: motionButton
+                    readonly property int mode: Math.max(0, Math.min(4, Chiaki.settings.frameGenFlowDivisor))
+                    text: qsTr("Motion: %1").arg([qsTr("Auto"), qsTr("High"), qsTr("Balanced"), qsTr("Performance"), qsTr("Fast")][mode])
+                    padding: 10
+                    onClicked: Chiaki.settings.frameGenFlowDivisor = (mode + 1) % 5
+                    KeyNavigation.left: targetButton
+                    KeyNavigation.right: hudButton
+                    KeyNavigation.up: defaultButton
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEscapePressed: streamMenuWindow.closeRequested()
+                }
+
+                ToolButton {
+                    id: hudButton
+                    text: qsTr("HUD: %1").arg(Chiaki.settings.frameGenProtectStatic ? qsTr("Steady") : qsTr("Off"))
+                    padding: 10
+                    checkable: true
+                    checked: Chiaki.settings.frameGenProtectStatic
+                    onToggled: Chiaki.settings.frameGenProtectStatic = !Chiaki.settings.frameGenProtectStatic
+                    KeyNavigation.left: motionButton
+                    KeyNavigation.right: autoScaleButton
+                    KeyNavigation.up: defaultButton
+                    Keys.onReturnPressed: toggled()
+                    Keys.onEscapePressed: streamMenuWindow.closeRequested()
+                }
+
+                ToolButton {
+                    id: autoScaleButton
+                    text: qsTr("Auto-scale: %1").arg(Chiaki.settings.frameGenAutoScale ? qsTr("On") : qsTr("Off"))
+                    padding: 10
+                    checkable: true
+                    checked: Chiaki.settings.frameGenAutoScale
+                    onToggled: Chiaki.settings.frameGenAutoScale = !Chiaki.settings.frameGenAutoScale
+                    KeyNavigation.left: hudButton
+                    KeyNavigation.right: srButton
+                    KeyNavigation.up: defaultButton
+                    Keys.onReturnPressed: toggled()
+                    Keys.onEscapePressed: streamMenuWindow.closeRequested()
+                }
+
+                ToolButton {
+                    id: srButton
+                    readonly property int mode: Math.max(0, Math.min(4, Chiaki.settings.superResolution))
+                    text: qsTr("SR: %1").arg([qsTr("Off"), qsTr("Auto"), qsTr("1080p"), qsTr("1440p"), qsTr("4K")][mode])
+                    padding: 10
+                    onClicked: Chiaki.settings.superResolution = (mode + 1) % 5
+                    KeyNavigation.left: autoScaleButton
+                    KeyNavigation.right: muteButton
+                    KeyNavigation.up: defaultButton
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEscapePressed: streamMenuWindow.closeRequested()
+                }
             }
         }
 

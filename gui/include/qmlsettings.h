@@ -37,6 +37,7 @@ class QmlSettings : public QObject
     Q_PROPERTY(int pictureEnhanceMode READ pictureEnhanceMode WRITE setPictureEnhanceMode NOTIFY pictureEnhanceModeChanged)
     Q_PROPERTY(int vibranceLevel READ vibranceLevel WRITE setVibranceLevel NOTIFY vibranceLevelChanged)
     Q_PROPERTY(bool debandQuickEnabled READ debandQuickEnabled WRITE setDebandQuickEnabled NOTIFY debandQuickEnabledChanged)
+    Q_PROPERTY(int superResolution READ superResolution WRITE setSuperResolution NOTIFY superResolutionChanged)
     Q_PROPERTY(bool macAwdlGuardEnabled READ macAwdlGuardEnabled WRITE setMacAwdlGuardEnabled NOTIFY macAwdlGuardEnabledChanged)
     Q_PROPERTY(QString macVulkanDriver READ macVulkanDriver WRITE setMacVulkanDriver NOTIFY macVulkanDriverChanged)
     Q_PROPERTY(bool moltenVkArgBuffers READ moltenVkArgBuffers WRITE setMoltenVkArgBuffers NOTIFY moltenVkArgBuffersChanged)
@@ -213,6 +214,8 @@ public:
     void setVibranceLevel(int level);
     bool debandQuickEnabled() const;
     void setDebandQuickEnabled(bool enabled);
+    int superResolution() const;
+    void setSuperResolution(int mode);
     bool macAwdlGuardEnabled() const;
     void setMacAwdlGuardEnabled(bool enabled);
     QString macVulkanDriver() const;
@@ -725,6 +728,7 @@ signals:
     void pictureEnhanceModeChanged();
     void vibranceLevelChanged();
     void debandQuickEnabledChanged();
+    void superResolutionChanged();
     void macAwdlGuardEnabledChanged();
     void macVulkanDriverChanged();
     void moltenVkArgBuffersChanged();
