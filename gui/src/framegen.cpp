@@ -6,6 +6,7 @@
 #include <robzfg/dedup.h>
 #include <robzfg/rife_interpolator.h>
 #include <robzfg/timeline.h>
+#include <robzsr/super_resolution.h>
 
 #include <chiaki/time.h>
 
@@ -198,14 +199,14 @@ robzfg::ColorInfo colorInfoOf(const AVFrame *frame)
 	return color;
 }
 
-AVFrame *allocLike(const AVFrame *src)
+AVFrame *allocScaled(const AVFrame *src, int width, int height)
 {
 	AVFrame *frame = av_frame_alloc();
 	if(!frame)
 		return nullptr;
 	frame->format = src->format;
-	frame->width = src->width;
-	frame->height = src->height;
+	frame->width = width;
+	frame->height = height;
 	if(av_frame_get_buffer(frame, 0) < 0 || av_frame_copy_props(frame, src) < 0)
 	{
 		av_frame_free(&frame);
@@ -214,12 +215,19 @@ AVFrame *allocLike(const AVFrame *src)
 	return frame;
 }
 
+AVFrame *allocLike(const AVFrame *src)
+{
+	return allocScaled(src, src->width, src->height);
+}
+
 } // namespace
 
 struct FrameGenStage::Engine
 {
 	robzfg::RifeInterpolator rife;
 	robzfg::DuplicateDetector dedup;
+	robzsr::SuperResampler superres;
+	bool superres_ok = false;
 	bool ok = false;
 
 	// ROBZPLAY_FRAMEGEN_FAKE_MS=<ms>: instead of the GPU, a stand-in that takes that long for
@@ -900,6 +908,21 @@ void FrameGenStage::workerMain()
 		}
 	}
 
+	if(config.superres_enabled && config.superres_target_width > 0 && config.superres_target_height > 0)
+	{
+		robzsr::Config sr_config;
+		sr_config.model_dir = config.superres_model_dir.toStdString();
+		if(qEnvironmentVariableIsSet("ROBZPLAY_FRAMEGEN_GPU"))
+			sr_config.gpu_index = qEnvironmentVariableIntValue("ROBZPLAY_FRAMEGEN_GPU");
+		std::string sr_error;
+		engine->superres_ok = engine->superres.init(sr_config, &sr_error);
+		if(engine->superres_ok)
+			qCInfo(robzFrameGen).nospace() << "Super resolution ready on " << QString::fromStdString(engine->superres.gpuName())
+				<< " (" << config.superres_target_width << "x" << config.superres_target_height << ")";
+		else
+			qCWarning(robzFrameGen) << "Super resolution unavailable:" << QString::fromStdString(sr_error);
+	}
+
 	std::unique_lock<std::mutex> lock(queue_mutex);
 	while(!stop_requested)
 	{
@@ -1021,6 +1044,17 @@ void FrameGenStage::publishStats()
 void FrameGenStage::process(Item &item)
 {
 	AVFrame *frame = item.frame.frame;
+	AVFrame *sr_frame = nullptr;
+	int gen_w = 0, gen_h = 0;
+	robzfg::Nv12View gen_view = {};
+	auto useUpscaled = [&]() {
+		if(sr_frame)
+		{
+			av_frame_free(&item.frame.frame);
+			item.frame.frame = sr_frame;
+			sr_frame = nullptr;
+		}
+	};
 
 	if(!config.enabled || !engine->ok || !isSupportedFormat(frame))
 	{
@@ -1091,6 +1125,46 @@ void FrameGenStage::process(Item &item)
 	engine->dedup.accept(view);
 	stats_unique.fetch_add(1);
 
+	// AI upscaling runs on the real frame before motion estimation, so frame generation
+	// works at the higher resolution and only one SR pass is needed per real frame.
+	gen_w = w;
+	gen_h = h;
+	gen_view = view;
+	if(engine->superres_ok && config.superres_enabled && !planar
+		&& config.superres_target_width > w && config.superres_target_height > h)
+	{
+		sr_frame = allocScaled(frame, config.superres_target_width, config.superres_target_height);
+		if(sr_frame)
+		{
+			robzfg::Nv12Mut sr_out;
+			sr_out.width = config.superres_target_width;
+			sr_out.height = config.superres_target_height;
+			sr_out.sample_bytes = view.sample_bytes;
+			sr_out.y = sr_frame->data[0];
+			sr_out.y_stride = sr_frame->linesize[0];
+			sr_out.uv = sr_frame->data[1];
+			sr_out.uv_stride = sr_frame->linesize[1];
+			std::string sr_error;
+			if(engine->superres.process(view, sr_out, nullptr, &sr_error))
+			{
+				gen_w = sr_out.width;
+				gen_h = sr_out.height;
+				gen_view = view;
+				gen_view.width = gen_w;
+				gen_view.height = gen_h;
+				gen_view.y = sr_frame->data[0];
+				gen_view.y_stride = sr_frame->linesize[0];
+				gen_view.uv = sr_frame->data[1];
+				gen_view.uv_stride = sr_frame->linesize[1];
+			}
+			else
+			{
+				qCWarning(robzFrameGen) << "Super resolution failed:" << QString::fromStdString(sr_error);
+				av_frame_free(&sr_frame);
+			}
+		}
+	}
+
 	const bool scene_cut = diff.comparable && diff.mean_abs_diff > SCENE_CUT_MEAN_DIFF && diff.changed_ratio > SCENE_CUT_CHANGED_RATIO;
 	const int64_t picture_spacing = engine->have_picture_slot ? engine->frame_slot - engine->picture_slot : 0;
 	engine->picture_slot = engine->frame_slot;
@@ -1102,11 +1176,12 @@ void FrameGenStage::process(Item &item)
 
 	std::string error;
 	const uint64_t push_begin_us = chiaki_time_now_monotonic_us();
-	if(!engine->push(view, colorInfoOf(frame), &error))
+	if(!engine->push(gen_view, colorInfoOf(frame), &error))
 	{
 		qCWarning(robzFrameGen) << "Frame generation push failed:" << QString::fromStdString(error);
 		flushSchedule();
 		engine->timeline.forgetPrevious();
+		useUpscaled();
 		scheduleNow(item);
 		return;
 	}
@@ -1169,6 +1244,7 @@ void FrameGenStage::process(Item &item)
 		setStatus(config.target_fps >= 100 ? "passing through (source already near 120 fps)" : "passing through (source already near 60 fps)");
 		flushSchedule();
 		av_frame_free(&compare_prev);
+		useUpscaled();
 		scheduleNow(item);
 		return;
 	}
@@ -1178,6 +1254,7 @@ void FrameGenStage::process(Item &item)
 		// too late for anything to be ready. It still takes its own slot, so what follows
 		// stays where it belongs.
 		av_frame_free(&compare_prev);
+		useUpscaled();
 		schedule(item, plan.real_due_us);
 		// Wanted, but could not have been ready. When that is because generating takes too
 		// long, it is as bad as a frame that came out late and counts against the motion
@@ -1193,7 +1270,7 @@ void FrameGenStage::process(Item &item)
 		// When a frame was left out it is made all the same, unseen: what it costs right now
 		// is what decides about the next one.
 		if(plan.held > 0)
-			probeCost(view, cadence_us);
+			probeCost(gen_view, cadence_us);
 		return;
 	}
 
@@ -1219,21 +1296,21 @@ void FrameGenStage::process(Item &item)
 	for(int k = 1; k <= count; k++)
 	{
 		const float t = plan.generated[(size_t)k - 1].t;
-		AVFrame *mid = allocLike(frame);
+		AVFrame *mid = allocScaled(frame, gen_w, gen_h);
 		if(!mid)
 			break;
 
 		robzfg::Nv12Mut out;
-		out.width = w;
-		out.height = h;
+		out.width = gen_w;
+		out.height = gen_h;
 		out.sample_bytes = view.sample_bytes;
 		out.y = mid->data[0];
 		out.y_stride = mid->linesize[0];
 		if(planar)
 		{
-			scratch_out_uv.resize((size_t)w * h / 2);
+			scratch_out_uv.resize((size_t)gen_w * gen_h / 2);
 			out.uv = scratch_out_uv.data();
-			out.uv_stride = w;
+			out.uv_stride = gen_w;
 		}
 		else
 		{
@@ -1250,12 +1327,12 @@ void FrameGenStage::process(Item &item)
 		}
 		if(planar)
 		{
-			for(int row = 0; row < h / 2; row++)
+			for(int row = 0; row < gen_h / 2; row++)
 			{
-				const uint8_t *src = scratch_out_uv.data() + (size_t)row * w;
+				const uint8_t *src = scratch_out_uv.data() + (size_t)row * gen_w;
 				uint8_t *u = mid->data[1] + (size_t)row * mid->linesize[1];
 				uint8_t *v = mid->data[2] + (size_t)row * mid->linesize[2];
-				for(int x = 0; x < w / 2; x++)
+				for(int x = 0; x < gen_w / 2; x++)
 				{
 					u[x] = src[2 * x];
 					v[x] = src[2 * x + 1];
@@ -1321,6 +1398,7 @@ void FrameGenStage::process(Item &item)
 
 	item.frames_lost = lost_for_first;
 	item.frame.duration = pair_duration / (count + 1);
+	useUpscaled();
 	if(compare && av_frame_make_writable(item.frame.frame) >= 0)
 		drawCompare(item.frame.frame, compare_left_fps, compare_right_fps);
 	av_frame_free(&compare_prev);

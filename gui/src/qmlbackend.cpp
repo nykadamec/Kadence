@@ -458,6 +458,26 @@ static QString resolveFrameGenModelDir(const QString &model_name)
     return candidates.first();
 }
 
+static QString resolveSuperResModelDir()
+{
+    const QString app_dir = QCoreApplication::applicationDirPath();
+    QStringList candidates = {
+        app_dir + "/models/realesr-animevideov3-x4",
+        app_dir + "/../Resources/models/realesr-animevideov3-x4"
+    };
+    // A build-tree bundle sits at <root>/build/gui/RobzPlay.app/Contents/MacOS.
+    QString parent = app_dir;
+    for (int level = 0; level < 5; ++level) {
+        parent += "/..";
+        candidates << QDir::cleanPath(parent + "/robzsr/models/realesr-animevideov3-x4");
+    }
+    for (const QString &candidate : candidates) {
+        if (QFileInfo::exists(candidate + "/sr.param"))
+            return candidate;
+    }
+    return candidates.first();
+}
+
 QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     : QObject(window)
     , settings(settings)
@@ -555,6 +575,12 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         selftest_config.target_fps = static_cast<unsigned int>(settings->GetFrameGenTargetFps());
         selftest_config.protect_static = settings->GetFrameGenProtectStatic();
         selftest_config.stream_fps = 60;
+        if (qEnvironmentVariableIsSet("ROBZPLAY_SR_SELFTEST")) {
+            selftest_config.superres_enabled = true;
+            selftest_config.superres_model_dir = resolveSuperResModelDir();
+            selftest_config.superres_target_width = 1920;
+            selftest_config.superres_target_height = 1080;
+        }
         QTimer::singleShot(3000, this, [this, selftest_config]() {
             QmlMainWindow *counted_window = this->window;
             this->window->setFpsCounterActive(true);
@@ -1440,6 +1466,32 @@ FrameGenStage::Config QmlBackend::frameGenConfig(unsigned int stream_fps) const
     framegen_config.target_fps = static_cast<unsigned int>(settings->GetFrameGenTargetFps());
     framegen_config.protect_static = settings->GetFrameGenProtectStatic();
     framegen_config.stream_fps = stream_fps;
+    // Robz Play AI super resolution: the mode selects the output size. Auto keeps the
+    // cheapest useful step above a typical 720p/1080p stream.
+    switch (settings->GetSuperResolution()) {
+    case 1: // Auto
+        framegen_config.superres_target_width = 1920;
+        framegen_config.superres_target_height = 1080;
+        break;
+    case 2: // 1080p
+        framegen_config.superres_target_width = 1920;
+        framegen_config.superres_target_height = 1080;
+        break;
+    case 3: // 1440p
+        framegen_config.superres_target_width = 2560;
+        framegen_config.superres_target_height = 1440;
+        break;
+    case 4: // 4K
+        framegen_config.superres_target_width = 3840;
+        framegen_config.superres_target_height = 2160;
+        break;
+    default:
+        break;
+    }
+    if (framegen_config.superres_target_width > 0) {
+        framegen_config.superres_enabled = true;
+        framegen_config.superres_model_dir = resolveSuperResModelDir();
+    }
     return framegen_config;
 }
 

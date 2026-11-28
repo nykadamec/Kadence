@@ -64,6 +64,11 @@ public:
 		// Keep static picture elements (HUD text, map frame) from being dragged by scene motion.
 		bool protect_static = true;
 		unsigned int stream_fps = 60;
+		// AI super resolution runs on each real frame before frame generation.
+		bool superres_enabled = false;
+		QString superres_model_dir;
+		int superres_target_width = 0;
+		int superres_target_height = 0;
 	};
 
 	// Called for every frame that should be shown; takes ownership of the frame. Runs on the
