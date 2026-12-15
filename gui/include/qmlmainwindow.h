@@ -179,6 +179,9 @@ public:
     // and save what the overlay currently draws to an image file.
     void notePresentedFrame() { presented_frames_counter.fetchAndAddRelaxed(1); }
     bool saveStatsOverlayImage(const QString &path);
+    // Diagnostics (render self-test): arm the one-shot draw-cost benchmark that runs
+    // on the next render() call; see ROBZPLAY_RENDER_SELFTEST.
+    void armRenderSelfTest() { render_selftest_armed.storeRelease(1); }
     double displayFps() const { return display_fps; }
     Q_INVOKABLE void noteLoadingTransitionComplete();
     Q_INVOKABLE void presentStartupWarmupFrame(unsigned width, unsigned height, bool hdr);
@@ -296,6 +299,8 @@ private:
     void destroySwapchain();
     void resizeSwapchain();
     void updateSwapchain();
+    // ROBZPLAY_RENDER_SELFTEST: benchmark draw cost per scaler/hook configuration
+    void runRenderSelfTest();
     void drainRenderThread();
     void sync();
     void beginFrame();
@@ -547,9 +552,13 @@ private:
     const struct pl_hook *cas_hooks[3] = {nullptr, nullptr, nullptr};
     const struct pl_hook *vibrance_hooks[2] = {nullptr, nullptr};
     QAtomicInteger<int> sharpen_level = 0;
-    QAtomicInteger<int> picture_enhance_mode = 2;
+    QAtomicInteger<int> picture_enhance_mode = 0;
     QAtomicInteger<int> vibrance_level = 0;
-    QAtomicInteger<int> deband_quick_enabled = 1;
+    QAtomicInteger<int> deband_quick_enabled = 0;
+    // ROBZPLAY_RENDER_SELFTEST=1 arms a one-shot benchmark that measures the draw
+    // cost of different scaler/hook/deband/mixer configurations on the real GPU.
+    QAtomicInteger<int> render_selftest_armed = 0;
+    QAtomicInteger<int> render_selftest_done = 0;
 
     struct {
         PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;

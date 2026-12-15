@@ -2541,8 +2541,8 @@ QString QmlSettings::recommendedSettingsText() const
 {
     const bool apple_silicon = QSysInfo::currentCpuArchitecture().contains(QStringLiteral("arm"), Qt::CaseInsensitive);
     if (apple_silicon)
-        return tr("Apple Silicon: frame generation Auto, 60 FPS target, dip smoothing on, smart auto-scale on, CAS sharpening.");
-    return tr("Intel Mac: frame generation Performance motion detail, 60 FPS target, dip smoothing on, smart auto-scale on, CAS sharpening.");
+        return tr("Apple Silicon: frame generation Auto, 60 FPS target, dip smoothing on, smart auto-scale on, picture enhancement off.");
+    return tr("Intel Mac: frame generation Performance motion detail, 60 FPS target, dip smoothing on, smart auto-scale on, picture enhancement off.");
 }
 
 void QmlSettings::applyRecommendedSettings()
@@ -2563,8 +2563,11 @@ void QmlSettings::applyRecommendedSettings()
     settings->SetFrameGenTestMode(false);
     settings->SetSuperResolution(0);
     settings->SetSharpening(2);
-    settings->SetPictureEnhanceMode(2);
-    settings->SetDebandQuickEnabled(true);
+    // CAS sharpening and quick deband each add a full-screen pass; on integrated
+    // GPUs they push draw time past the 60 fps budget, so the recommendation
+    // keeps them off and leaves enhancement to the user.
+    settings->SetPictureEnhanceMode(0);
+    settings->SetDebandQuickEnabled(false);
     settings->SetShowFpsCounter(true);
     settings->SetShowStreamStats(true);
     settings->SetHdrToSdr(true);

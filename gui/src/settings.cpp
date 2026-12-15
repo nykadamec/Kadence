@@ -130,7 +130,7 @@ static void InitializePlaceboSettings(QSettings *settings)
 		return;
 	settings->beginGroup("placebo_settings");
 	settings->setValue("version", "0");
-	settings->setValue("upscaler", "ewa_lanczos");
+	settings->setValue("upscaler", "spline36");
 	settings->setValue("deinterlace", "no");
 	settings->setValue("deinterlace_preset", "default");
 	settings->setValue("deinterlace_algo", "yadif");
@@ -184,6 +184,32 @@ static void MigrateLegacyFrameMixerSetting(QSettings *settings, QSettings *place
 	}
 
 	placebo_settings->remove("frame_mixer");
+	placebo_settings->endGroup();
+}
+
+// One-time reset of the old "recommended" picture settings. On integrated GPUs
+// (Apple Silicon) the combination CAS sharpening + quick deband + oversample
+// frame mixer + ewa_lanczossharp pushed draw time far past the 60 fps budget.
+// Only rewrites values the app itself had written as defaults, and only once.
+static void MigratePerformanceDefaults(QSettings *settings, QSettings *placebo_settings)
+{
+	if (!settings || !placebo_settings)
+		return;
+	if (settings->value("settings/perf_defaults_reset_v1", false).toBool())
+		return;
+	settings->setValue("settings/perf_defaults_reset_v1", true);
+
+	CHIAKI_LOGI(NULL, "Migrating performance defaults: picture enhancement off, quick deband off, frame mixer none, spline36 scaler");
+	if (settings->value("settings/picture_enhance_mode").toInt() == 2)
+		settings->setValue("settings/picture_enhance_mode", 0);
+	if (settings->value("settings/deband_quick_enabled").toBool())
+		settings->setValue("settings/deband_quick_enabled", false);
+	if (settings->value(frame_mixer_key).toString().trimmed().toLower() == QLatin1String("oversample"))
+		settings->setValue(frame_mixer_key, QStringLiteral("none"));
+
+	placebo_settings->beginGroup("placebo_settings");
+	if (placebo_settings->value("upscaler").toString().trimmed().toLower() == QLatin1String("ewa_lanczossharp"))
+		placebo_settings->setValue("upscaler", QStringLiteral("spline36"));
 	placebo_settings->endGroup();
 }
 
@@ -285,6 +311,7 @@ Settings::Settings(const QString &conf, QObject *parent) : QObject(parent),
 	LoadProfiles();
 	InitializePlaceboSettings(&placebo_settings);
 	MigrateLegacyFrameMixerSetting(&settings, &placebo_settings, &profiles);
+	MigratePerformanceDefaults(&settings, &placebo_settings);
 }
 
 void Settings::ExportSettings(QString filepath)
@@ -1240,9 +1267,12 @@ static const QMap<PlaceboUpscaler, QString> placebo_upscaler_values = {
 	{ PlaceboUpscaler::FSR, "fsr" },
 	{ PlaceboUpscaler::FSRCNNX8, "fsrcnnx_x2_8_0_4_1" },
 	{ PlaceboUpscaler::FSRCNNX16, "fsrcnnx_x2_16_0_4_1" },
+	{ PlaceboUpscaler::Spline36, "spline36" },
 };
 
-static const PlaceboUpscaler placebo_upscaler_default = PlaceboUpscaler::EwaLanczosSharp;
+// Spline36 is the performance-safe default: visibly better than bilinear at a
+// fraction of the cost of the EWA filters, which matters on integrated GPUs.
+static const PlaceboUpscaler placebo_upscaler_default = PlaceboUpscaler::Spline36;
 
 PlaceboUpscaler Settings::GetPlaceboUpscaler() const
 {

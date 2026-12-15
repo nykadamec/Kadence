@@ -97,7 +97,9 @@ enum class PlaceboUpscaler {
 	EwaLanczos4Sharpest,
 	FSR,
 	FSRCNNX8,
-	FSRCNNX16
+	FSRCNNX16,
+	// Appended last so the QML combo indices of the existing entries stay valid.
+	Spline36
 };
 
 enum class PlaceboDownscaler {
@@ -492,13 +494,16 @@ class Settings : public QObject
 		// Picture enhancement technology:
 		//   0 = Off (Plain), 1 = Adaptive Sharpen, 2 = AMD FidelityFX CAS,
 		//   3 = Cinema Vivid (CAS + Vibrance + Clarity), 4 = Ultra Crisp (FSRCNNX + CAS + Deband)
-		int GetPictureEnhanceMode() const          { return qBound(0, settings.value("settings/picture_enhance_mode", 2).toInt(), 4); }
+		// Off by default: every mode adds a full-screen shader pass, which on
+		// integrated GPUs (Apple Silicon) eats into the 60 fps draw budget.
+		int GetPictureEnhanceMode() const          { return qBound(0, settings.value("settings/picture_enhance_mode", 0).toInt(), 4); }
 		void SetPictureEnhanceMode(int mode)       { settings.setValue("settings/picture_enhance_mode", qBound(0, mode, 4)); }
 		// Color vibrance & clarity boost: 0 off, 1 subtle, 2 vivid
 		int GetVibranceLevel() const               { return qBound(0, settings.value("settings/vibrance_level", 0).toInt(), 2); }
 		void SetVibranceLevel(int level)           { settings.setValue("settings/vibrance_level", qBound(0, level, 2)); }
-		// Debanding (smooths sky/shadow compression gradients): on by default for cleaner streams
-		bool GetDebandQuickEnabled() const         { return settings.value("settings/deband_quick_enabled", true).toBool(); }
+		// Debanding (smooths sky/shadow compression gradients): off by default,
+		// it costs a multi-iteration full-screen pass; enable for banding-heavy streams.
+		bool GetDebandQuickEnabled() const         { return settings.value("settings/deband_quick_enabled", false).toBool(); }
 		void SetDebandQuickEnabled(bool enabled)   { settings.setValue("settings/deband_quick_enabled", enabled); }
 		// macOS AWDL / AirDrop Stutter Guard
 		bool GetMacAwdlGuardEnabled() const        { return settings.value("settings/mac_awdl_guard", false).toBool(); }

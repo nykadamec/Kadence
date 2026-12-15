@@ -2547,6 +2547,44 @@ static bool uses_custom_upscale_hook(PlaceboUpscaler upscaler)
     return upscaler == PlaceboUpscaler::FSR || uses_fsrcnnx(upscaler);
 }
 
+// Maps the settings scaler pick to a libplacebo filter name. Hook-based
+// upscalers (FSR, FSRCNNX) are not filters and return nullptr here; they are
+// applied through select_spatial_hook instead.
+static const char *placebo_upscaler_filter_name(PlaceboUpscaler upscaler)
+{
+    switch (upscaler) {
+    case PlaceboUpscaler::None:               return "none";
+    case PlaceboUpscaler::Nearest:            return "nearest";
+    case PlaceboUpscaler::Bilinear:           return "bilinear";
+    case PlaceboUpscaler::Oversample:         return "oversample";
+    case PlaceboUpscaler::Bicubic:            return "bicubic";
+    case PlaceboUpscaler::Gaussian:           return "gaussian";
+    case PlaceboUpscaler::CatmullRom:         return "catmull_rom";
+    case PlaceboUpscaler::Lanczos:            return "lanczos";
+    case PlaceboUpscaler::EwaLanczos:         return "ewa_lanczos";
+    case PlaceboUpscaler::EwaLanczosSharp:    return "ewa_lanczossharp";
+    case PlaceboUpscaler::EwaLanczos4Sharpest:return "ewa_lanczos4sharpest";
+    case PlaceboUpscaler::Spline36:           return "spline36";
+    default:                                  return nullptr;
+    }
+}
+
+static const char *placebo_downscaler_filter_name(PlaceboDownscaler downscaler)
+{
+    switch (downscaler) {
+    case PlaceboDownscaler::None:     return "none";
+    case PlaceboDownscaler::Box:      return "box";
+    case PlaceboDownscaler::Hermite:  return "hermite";
+    case PlaceboDownscaler::Bilinear: return "bilinear";
+    case PlaceboDownscaler::Bicubic:  return "bicubic";
+    case PlaceboDownscaler::Gaussian: return "gaussian";
+    case PlaceboDownscaler::CatmullRom:return "catmull_rom";
+    case PlaceboDownscaler::Mitchell: return "mitchell";
+    case PlaceboDownscaler::Lanczos:  return "lanczos";
+    default:                          return nullptr;
+    }
+}
+
 static const struct pl_hook *select_spatial_hook(QmlMainWindow::VideoPreset preset,
                                                  PlaceboUpscaler upscaler,
                                                  float upscale_factor,
@@ -2574,7 +2612,18 @@ static const struct pl_hook *select_spatial_hook(QmlMainWindow::VideoPreset pres
             return nullptr;
         }
     default:
-        return nullptr;
+        // Every other preset honours an explicitly chosen hook-based scaler
+        // too; the filter-based picks are applied directly to the render params.
+        switch (upscaler) {
+        case PlaceboUpscaler::FSR:
+            return fsr_hook;
+        case PlaceboUpscaler::FSRCNNX8:
+            return upscale_factor >= spatial_upscale_threshold ? hook8 : fsr_hook;
+        case PlaceboUpscaler::FSRCNNX16:
+            return upscale_factor >= spatial_upscale_threshold ? hook16 : fsr_hook;
+        default:
+            return nullptr;
+        }
     }
 }
 
@@ -3089,8 +3138,11 @@ constexpr double kPtsStaleMarginS = 0.0005; // 500 µs
 
 static const struct pl_filter_config *frame_mixer_config(Settings *settings)
 {
+    // No frame mixer unless explicitly configured: oversampling the mix pass is
+    // the single most expensive option here and the default must fit the 60 fps
+    // budget on integrated GPUs.
     if (!settings)
-        return pl_find_filter_config("oversample", PL_FILTER_FRAME_MIXING);
+        return nullptr;
 
     switch (settings->GetPlaceboFrameMixer()) {
     case PlaceboFrameMixer::None:
@@ -3105,7 +3157,7 @@ static const struct pl_filter_config *frame_mixer_config(Settings *settings)
         return pl_find_filter_config("cubic", PL_FILTER_FRAME_MIXING);
     }
 
-    return pl_find_filter_config("oversample", PL_FILTER_FRAME_MIXING);
+    return nullptr;
 }
 
 }
@@ -5017,6 +5069,10 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
         }
     }
     render_backend = settings->GetRenderBackend();
+    // ROBZPLAY_RENDER_SELFTEST=1 arms a one-shot benchmark that measures the GPU draw
+    // cost of different scaler/hook/deband/mixer configurations on the real swapchain.
+    if (render_backend == RenderBackend::Vulkan && qEnvironmentVariableIsSet("ROBZPLAY_RENDER_SELFTEST"))
+        armRenderSelfTest();
     // Custom titlebar: on macOS the native titlebar stays (transparent, content drawn
     // underneath it) so the window keeps its native corner radius and shadow; the QML
     // titlebar in Main.qml draws the rest and drives move/resize. Elsewhere frameless.
@@ -6869,9 +6925,198 @@ QmlMainWindow::RenderHealth QmlMainWindow::takeRenderHealth()
     return health;
 }
 
+// ROBZPLAY_RENDER_SELFTEST: benchmarks the real GPU draw cost of scaler/hook/deband/mixer
+// combinations using a synthetic high-frequency 1080p pattern and the real swapchain.
+// Each case renders through start_frame -> pl_render_image -> submit -> pl_gpu_finish, so
+// the "total" column includes GPU completion. Runs once per session, results are logged
+// as [selftest] lines.
+void QmlMainWindow::runRenderSelfTest()
+{
+    Q_ASSERT(QThread::currentThread() == render_thread);
+    if (!placebo_renderer || !placebo_swapchain)
+        return;
+
+    constexpr int kWidth = 1920;
+    constexpr int kHeight = 1080;
+    constexpr int kWarmup = 2;
+    constexpr int kMeasured = 5;
+
+    // Synthetic high-frequency source: stresses scalers, deband and CAS hooks the
+    // way compressed game video does.
+    AVFrame *av = av_frame_alloc();
+    if (!av)
+        return;
+    av->format = AV_PIX_FMT_YUV420P;
+    av->width = kWidth;
+    av->height = kHeight;
+    if (av_frame_get_buffer(av, 32) < 0) {
+        av_frame_free(&av);
+        return;
+    }
+    av->color_range = AVCOL_RANGE_JPEG;
+    av->color_primaries = AVCOL_PRI_BT709;
+    av->color_trc = AVCOL_TRC_BT709;
+    av->colorspace = AVCOL_SPC_BT709;
+    for (int y = 0; y < kHeight; y++) {
+        uint8_t *row = av->data[0] + static_cast<size_t>(y) * av->linesize[0];
+        for (int x = 0; x < kWidth; x++)
+            row[x] = static_cast<uint8_t>((x * 7 + y * 13 + ((x ^ y) & 0x1f) * 3) & 0xff);
+    }
+    for (int plane = 1; plane <= 2; plane++) {
+        for (int y = 0; y < kHeight / 2; y++) {
+            uint8_t *row = av->data[plane] + static_cast<size_t>(y) * av->linesize[plane];
+            for (int x = 0; x < kWidth / 2; x++)
+                row[x] = static_cast<uint8_t>((x * 11 + y * 5 + plane * 0x40) & 0xff);
+        }
+    }
+
+    pl_tex selftest_tex[4] = {nullptr, nullptr, nullptr, nullptr};
+    pl_avframe_params avparams = {};
+    avparams.frame = av;
+    avparams.tex = selftest_tex;
+    struct pl_frame src = {};
+    if (!pl_map_avframe_ex(placeboGpu(), &src, &avparams)) {
+        qCWarning(chiakiGui) << "[selftest] failed to map synthetic frame";
+        av_frame_free(&av);
+        return;
+    }
+
+    struct pl_deband_params selftest_deband = pl_deband_default_params;
+    selftest_deband.iterations = 2;
+    selftest_deband.threshold = 3.5f;
+    selftest_deband.radius = 16.0f;
+    selftest_deband.grain = 4.0f;
+    const struct pl_filter_config *selftest_oversample =
+        pl_find_filter_config("oversample", PL_FILTER_FRAME_MIXING);
+
+    struct SelfTestCase {
+        const char *name;
+        const char *upscaler;
+        bool spatial_hook;
+        bool cas_hook;
+        bool deband;
+        bool oversample;
+        bool colormap;
+    };
+    const SelfTestCase cases[] = {
+        { "spline36 (new default)",      "spline36",        false, false, false, false, false },
+        { "bilinear",                    "bilinear",        false, false, false, false, false },
+        { "ewa_lanczossharp (old def)",  "ewa_lanczossharp", false, false, false, false, false },
+        { "spline36 + CAS hook",         "spline36",        false, true,  false, false, false },
+        { "spline36 + quick deband",     "spline36",        false, false, true,  false, false },
+        { "spline36 + oversample mix",   "spline36",        false, false, false, true,  false },
+        { "spline36 + colormap",         "spline36",        false, false, false, false, true  },
+        { "spline36 + spatial hook",     "spline36",        true,  false, false, false, false },
+        { "old recommended stack",       "ewa_lanczossharp", false, true,  true,  true,  true  },
+    };
+
+    const struct pl_render_params *base_params = &pl_render_default_params;
+    if (renderparams_opts)
+        base_params = &renderparams_opts->params;
+
+    qCInfo(chiakiGui).noquote() << QString::asprintf(
+        "[selftest] synthetic %dx%d, %d warmup + %d measured frames per case, gpu=%s",
+        kWidth, kHeight, kWarmup, kMeasured, placeboGpu() ? "ok" : "missing");
+
+    for (const SelfTestCase &tc : cases) {
+        struct pl_render_params params = *base_params;
+        if (const auto *cfg = pl_find_filter_config(tc.upscaler, PL_FILTER_UPSCALING))
+            params.upscaler = cfg;
+        if (tc.deband)
+            params.deband_params = &selftest_deband;
+        params.frame_mixer = tc.oversample ? selftest_oversample : nullptr;
+        params.color_map_params = tc.colormap ? &pl_color_map_default_params : nullptr;
+
+        const struct pl_hook *active_hooks[2] = {nullptr, nullptr};
+        int active_hook_count = 0;
+        if (tc.spatial_hook) {
+            const struct pl_hook *hook = fsrcnnx_hook_8 ? fsrcnnx_hook_8 : fsr_hook;
+            if (hook)
+                active_hooks[active_hook_count++] = hook;
+        }
+        if (tc.cas_hook) {
+            const struct pl_hook *hook = cas_hooks[1] ? cas_hooks[1] : sharpen_hooks[1];
+            if (hook)
+                active_hooks[active_hook_count++] = hook;
+        }
+        params.hooks = active_hook_count > 0 ? active_hooks : nullptr;
+        params.num_hooks = active_hook_count;
+
+        // pl_frame_mix timestamps are float before libplacebo API 387, double from it
+        using MixTimestamps = std::remove_cv_t<std::remove_pointer_t<decltype(pl_frame_mix::timestamps)>>;
+        const struct pl_frame *mix_frames[] = { &src };
+        const MixTimestamps mix_timestamps[] = { 0 };
+        struct pl_frame_mix mix = {};
+        mix.frames = mix_frames;
+        mix.num_frames = 1;
+        mix.timestamps = mix_timestamps;
+        // pl_render_image_mix validates vsync_duration > 0
+        mix.vsync_duration = 1.0 / 60.0;
+
+        double cpu_sum_us = 0;
+        double total_sum_us = 0;
+        bool failed = false;
+        for (int iter = -kWarmup; iter < kMeasured; iter++) {
+            struct pl_swapchain_frame sw_frame = {};
+            {
+                QMutexLocker locker(&placebo_swapchain_mutex);
+                if (!pl_swapchain_start_frame(placebo_swapchain, &sw_frame)) {
+                    failed = true;
+                    break;
+                }
+            }
+            struct pl_frame target = {};
+            pl_frame_from_swapchain(&target, &sw_frame);
+
+            const qint64 begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            const bool rendered = params.frame_mixer
+                ? pl_render_image_mix(placebo_renderer, &mix, &target, &params)
+                : pl_render_image(placebo_renderer, &src, &target, &params);
+            const qint64 rendered_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            // Finish before the swapchain submit: submit can block on vsync, which
+            // would couple the measurement to the display refresh instead of the
+            // actual draw cost.
+            pl_gpu_finish(placeboGpu());
+            const qint64 done_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            {
+                QMutexLocker locker(&placebo_swapchain_mutex);
+                if (!pl_swapchain_submit_frame(placebo_swapchain))
+                    qCWarning(chiakiGui) << "[selftest] submit failed for" << tc.name;
+            }
+            if (!rendered) {
+                failed = true;
+                break;
+            }
+            if (iter >= 0) {
+                cpu_sum_us += static_cast<double>(rendered_us - begin_us);
+                total_sum_us += static_cast<double>(done_us - begin_us);
+            }
+        }
+        if (failed) {
+            qCWarning(chiakiGui) << "[selftest] case failed:" << tc.name;
+            continue;
+        }
+        qCInfo(chiakiGui).noquote() << QString::asprintf(
+            "[selftest] %-28s cpu=%6.2f ms  total=%6.2f ms",
+            tc.name, cpu_sum_us / kMeasured / 1000.0, total_sum_us / kMeasured / 1000.0);
+    }
+
+    pl_unmap_avframe(placeboGpu(), &src);
+    av_frame_free(&av);
+    qCInfo(chiakiGui) << "[selftest] done";
+}
+
 void QmlMainWindow::render()
 {
     Q_ASSERT(QThread::currentThread() == render_thread);
+    // Run the one-shot render self-test before the health scope so the benchmark
+    // does not pollute the [health] draw-time statistics.
+    if (render_selftest_armed.loadAcquire() != 0 && placebo_swapchain
+        && swapchain_size.width() > 64 && swapchain_size.height() > 64) {
+        render_selftest_armed.storeRelease(0);
+        if (render_selftest_done.testAndSetRelaxed(0, 1))
+            runRenderSelfTest();
+    }
     const RenderHealthScope render_health_scope;
     if (vulkan_device_lost.loadAcquire() != 0) {
         QMutexLocker locker(&render_schedule_mutex);
@@ -7153,6 +7398,20 @@ void QmlMainWindow::render()
     }
 
     struct pl_render_params params = *render_params;
+    // The scaler/downscaler picks from settings apply to every preset, not just
+    // Custom: previously Default/HighQuality ignored them entirely and always
+    // ran the preset's built-in filter. Hook-based upscalers (FSR, FSRCNNX) are
+    // handled by select_spatial_hook instead and leave params.upscaler alone.
+    if (settings && video_preset != VideoPreset::Custom) {
+        if (const char *upscaler_name = placebo_upscaler_filter_name(configured_upscaler)) {
+            if (const auto *cfg = pl_find_filter_config(upscaler_name, PL_FILTER_UPSCALING))
+                params.upscaler = cfg;
+        }
+        if (const char *downscaler_name = placebo_downscaler_filter_name(settings->GetPlaceboDownscaler())) {
+            if (const auto *cfg = pl_find_filter_config(downscaler_name, PL_FILTER_DOWNSCALING))
+                params.downscaler = cfg;
+        }
+    }
     if (settings) {
         // HDR sources are tone mapped to the monitor (C3); SDR streams go through untouched.
         if (settings->GetHdrToSdr())
@@ -7722,6 +7981,11 @@ void QmlMainWindow::render()
     // old swapchain, so the window hung at launch. Fill in the defaults it inferred before.
     if (hint.primaries == PL_COLOR_PRIM_UNKNOWN && hint.transfer == PL_COLOR_TRC_UNKNOWN)
         pl_color_space_infer(&hint);
+    // HDR tone mapping only makes sense for HDR sources. An SDR stream must not pay
+    // for the tone mapping and peak detect passes just because the "HDR to SDR"
+    // option is on; the mapping is re-enabled as soon as an HDR frame arrives.
+    if (params.color_map_params && hint_frame && !pl_color_transfer_is_hdr(hint_frame->color.transfer))
+        params.color_map_params = nullptr;
     struct pl_color_space target_csp = sw_frame.color_space;
     if (target_csp.hdr.max_luma <= 0.0f) {
         target_csp.hdr.max_luma = 0.0f;
@@ -8060,6 +8324,10 @@ void QmlMainWindow::render()
             }
             break;
         default:
+            if (fsrcnnx_hook == fsr_hook)
+                qCDebug(chiakiGui) << "Activating spatial upscaler: FSR";
+            else
+                qCDebug(chiakiGui) << "Activating spatial upscaler: FSRCNNX";
             break;
         }
     }
