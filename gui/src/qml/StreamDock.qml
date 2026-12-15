@@ -351,7 +351,7 @@ FocusScope {
                             ? Theme.translationLanguageName(Chiaki.settings.translateSource)
                             : qsTr("Detect")
                         tip: !supported
-                            ? qsTr("Screen translation: only on macOS")
+                            ? qsTr("Screen translation: pick a Text Reader in the translation settings")
                             : Chiaki.settings.translateEnabled
                                 ? qsTr("Screen translation: On (%1 → %2) — Alt+T").arg(sourceName).arg(Theme.translationLanguageName(Chiaki.settings.translateTarget))
                                 : qsTr("Screen translation: Off — Alt+T")

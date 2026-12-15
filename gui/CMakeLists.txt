@@ -109,6 +109,10 @@ else()
 	endif()
 endif()
 
+# Robz Play: reading the text with a vision model instead of the system engine. Built on
+# every platform, because it is the only reader Windows and Linux have.
+list(APPEND SOURCE_FILES src/ocr_vision_llm.cpp)
+
 add_executable(chiaki WIN32
 		${RESOURCE_FILES}
 		${SOURCE_FILES}
@@ -129,8 +133,10 @@ option(ROBZPLAY_ENABLE_LOCAL_TRANSLATE "Build the offline (ONNX) translation eng
 if(ROBZPLAY_ENABLE_LOCAL_TRANSLATE)
 	find_package(onnxruntime REQUIRED)
 	find_package(sentencepiece REQUIRED)
+	# Homebrew's sentencepiece uses Abseil Status without re-exporting it, so link it here.
+	find_package(absl REQUIRED)
 	target_compile_definitions(chiaki PRIVATE ROBZPLAY_HAVE_LOCAL_TRANSLATE)
-	target_link_libraries(chiaki onnxruntime sentencepiece)
+	target_link_libraries(chiaki onnxruntime::onnxruntime sentencepiece::sentencepiece absl::status)
 endif()
 if(NOT ROBZPLAY_ENABLE_FRAMEGEN)
 	message(FATAL_ERROR "Robz Play GUI requires ROBZPLAY_ENABLE_FRAMEGEN=ON")

@@ -79,6 +79,10 @@ class QmlSettings : public QObject
     Q_PROPERTY(QString translateLlmApiKey READ translateLlmApiKey WRITE setTranslateLlmApiKey NOTIFY translateLlmApiKeyChanged)
     Q_PROPERTY(QString translateGlossary READ translateGlossary WRITE setTranslateGlossary NOTIFY translateGlossaryChanged)
     Q_PROPERTY(QString translateModelBaseUrl READ translateModelBaseUrl WRITE setTranslateModelBaseUrl NOTIFY translateModelBaseUrlChanged)
+    Q_PROPERTY(QString translateOcrEngine READ translateOcrEngine WRITE setTranslateOcrEngine NOTIFY translateOcrEngineChanged)
+    Q_PROPERTY(QString translateOcrEndpoint READ translateOcrEndpoint WRITE setTranslateOcrEndpoint NOTIFY translateOcrEndpointChanged)
+    Q_PROPERTY(QString translateOcrModel READ translateOcrModel WRITE setTranslateOcrModel NOTIFY translateOcrModelChanged)
+    Q_PROPERTY(QString translateOcrApiKey READ translateOcrApiKey WRITE setTranslateOcrApiKey NOTIFY translateOcrApiKeyChanged)
     Q_PROPERTY(bool streamerMode READ streamerMode WRITE setStreamerMode NOTIFY streamerModeChanged)
     Q_PROPERTY(float hapticOverride READ hapticOverride WRITE setHapticOverride NOTIFY hapticOverrideChanged)
     Q_PROPERTY(int displayTargetContrast READ displayTargetContrast WRITE setDisplayTargetContrast NOTIFY displayTargetContrastChanged)
@@ -319,6 +323,16 @@ public:
     void setTranslateGlossary(const QString &text);
     QString translateModelBaseUrl() const;
     void setTranslateModelBaseUrl(const QString &url);
+    QString translateOcrEngine() const;
+    void setTranslateOcrEngine(const QString &engine);
+    QString translateOcrEndpoint() const;
+    void setTranslateOcrEndpoint(const QString &endpoint);
+    QString translateOcrModel() const;
+    void setTranslateOcrModel(const QString &model);
+    QString translateOcrApiKey() const;
+    void setTranslateOcrApiKey(const QString &key);
+    // Picks the endpoint and the model together: the two only make sense as a pair.
+    Q_INVOKABLE void applyTranslateOcrPreset(const QString &preset);
 
     bool streamerMode() const;
     void setStreamerMode(bool enabled);
@@ -844,6 +858,12 @@ signals:
     void translateLlmApiKeyChanged();
     void translateGlossaryChanged();
     void translateModelBaseUrlChanged();
+    void translateOcrEngineChanged();
+    void translateOcrEndpointChanged();
+    void translateOcrModelChanged();
+    void translateOcrApiKeyChanged();
+    // One signal for "the reader changed in any way", so the pipeline is reconfigured once.
+    void translateOcrChanged();
     void streamerModeChanged();
     void fpsLocalPS4Changed();
     void fpsRemotePS4Changed();

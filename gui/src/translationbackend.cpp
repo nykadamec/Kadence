@@ -254,9 +254,13 @@ QString translationModelRoot()
 QString translationModelDir(const QString &pair)
 {
 	const QString dir = translationModelRoot() + QLatin1Char('/') + pair;
-	// A pair counts as downloaded only with the current model file present, so a half
-	// finished download is never offered as usable (same rule as the framegen models).
-	return QFileInfo::exists(dir + QStringLiteral("/model.onnx")) ? dir : QString();
+	// A pair counts as downloaded only with the full quantized encoder+decoder and the
+	// shared vocabulary present, so a half finished download is never offered as usable
+	// (same rule as the framegen models).
+	const bool complete = QFileInfo::exists(dir + QStringLiteral("/encoder_model_quantized.onnx"))
+		&& QFileInfo::exists(dir + QStringLiteral("/decoder_model_quantized.onnx"))
+		&& QFileInfo::exists(dir + QStringLiteral("/vocab.json"));
+	return complete ? dir : QString();
 }
 
 QStringList availableTranslationModels()

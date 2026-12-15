@@ -666,6 +666,99 @@ void QmlSettings::setTranslateModelBaseUrl(const QString &url)
     emit translateModelBaseUrlChanged();
 }
 
+QString QmlSettings::translateOcrEngine() const
+{
+    return settings->GetTranslateOcrEngine();
+}
+
+void QmlSettings::setTranslateOcrEngine(const QString &engine)
+{
+    if (engine == translateOcrEngine())
+        return;
+    settings->SetTranslateOcrEngine(engine);
+    emit translateOcrEngineChanged();
+    emit translateOcrChanged();
+}
+
+QString QmlSettings::translateOcrEndpoint() const
+{
+    return settings->GetTranslateOcrEndpoint();
+}
+
+void QmlSettings::setTranslateOcrEndpoint(const QString &endpoint)
+{
+    if (endpoint == translateOcrEndpoint())
+        return;
+    settings->SetTranslateOcrEndpoint(endpoint);
+    emit translateOcrEndpointChanged();
+    emit translateOcrChanged();
+}
+
+QString QmlSettings::translateOcrModel() const
+{
+    return settings->GetTranslateOcrModel();
+}
+
+void QmlSettings::setTranslateOcrModel(const QString &model)
+{
+    if (model == translateOcrModel())
+        return;
+    settings->SetTranslateOcrModel(model);
+    emit translateOcrModelChanged();
+    emit translateOcrChanged();
+}
+
+QString QmlSettings::translateOcrApiKey() const
+{
+    return settings->GetTranslateOcrApiKey();
+}
+
+void QmlSettings::setTranslateOcrApiKey(const QString &key)
+{
+    if (key == translateOcrApiKey())
+        return;
+    settings->SetTranslateOcrApiKey(key);
+    emit translateOcrApiKeyChanged();
+    emit translateOcrChanged();
+}
+
+void QmlSettings::applyTranslateOcrPreset(const QString &preset)
+{
+    // Two free routes to the same reader. OpenRouter answers any client with a free key
+    // from openrouter.ai/keys; OpenCode Zen serves the same NVIDIA model but its free tier
+    // is meant to be used from inside OpenCode, so a key bought there is needed here.
+    QString endpoint;
+    QString model;
+    if (preset == QStringLiteral("opencode"))
+    {
+        endpoint = QStringLiteral("https://opencode.ai/zen/v1/chat/completions");
+        model = QStringLiteral("nemotron-3.5-super-vl-free");
+    }
+    else if (preset == QStringLiteral("openrouter"))
+    {
+        endpoint = QStringLiteral("https://openrouter.ai/api/v1/chat/completions");
+        model = QStringLiteral("nvidia/nemotron-3.5-super-vl:free");
+    }
+    else
+        return;
+
+    bool changed = false;
+    if (endpoint != translateOcrEndpoint())
+    {
+        settings->SetTranslateOcrEndpoint(endpoint);
+        emit translateOcrEndpointChanged();
+        changed = true;
+    }
+    if (model != translateOcrModel())
+    {
+        settings->SetTranslateOcrModel(model);
+        emit translateOcrModelChanged();
+        changed = true;
+    }
+    if (changed)
+        emit translateOcrChanged();
+}
+
 bool QmlSettings::streamerMode() const
 {
     return settings->GetStreamerMode();

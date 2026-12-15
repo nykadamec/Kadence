@@ -17,8 +17,26 @@ DialogView {
     title: qsTr("Screen Translation")
     header: qsTr("Reads the text on the screen while you play and draws the translation over it")
     buttonVisible: false
+    // With the vision reader the picture is read by a model in the cloud instead of the
+    // platform one; its endpoint, model and key only matter then.
+    readonly property bool visionReader: Chiaki.settings.translateOcrEngine === "vision"
 
-    Item {
+    // The dialog has more rows than a short window can show, so the content scrolls; the
+    // grid keeps its own natural size and is only centred horizontally in the view.
+    Flickable {
+        id: translationFlick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: translationGrid.y + translationGrid.height + 24
+        flickableDirection: Flickable.AutoFlickIfNeeded
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AlwaysOn
+            visible: translationFlick.contentHeight > translationFlick.height
+        }
+
         GridLayout {
             id: translationGrid
             anchors {
@@ -36,7 +54,7 @@ DialogView {
                 color: Theme.dim
                 font.pixelSize: 15
                 wrapMode: Text.Wrap
-                text: qsTr("It always starts off: switch it on here, with the language button in the Ctrl+O menu, or with Alt+T during a stream. Currently available on macOS.")
+                text: qsTr("It always starts off: switch it on here, with the language button in the Ctrl+O menu, or with Alt+T during a stream. The system reader is macOS only; the vision reader works everywhere.")
             }
 
             Label {
@@ -177,6 +195,118 @@ DialogView {
 
             Label {
                 Layout.alignment: Qt.AlignRight
+                text: qsTr("Text Reader:")
+            }
+
+            C.ComboBox {
+                Layout.preferredWidth: 400
+                model: [qsTr("System (fast, local)"), qsTr("Vision model (cloud)")]
+                currentIndex: dialog.visionReader ? 1 : 0
+                onActivated: index => Chiaki.settings.translateOcrEngine = index === 1 ? "vision" : "system"
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                text: qsTr("System is Apple Vision: quick and local, macOS only. The vision model reads stylised game fonts better, needs a key and takes a second or two per read.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Vision Preset:")
+                visible: dialog.visionReader
+            }
+
+            C.ComboBox {
+                Layout.preferredWidth: 400
+                visible: dialog.visionReader
+                model: [qsTr("OpenRouter — Nemotron 3.5 Super VL (free)"), qsTr("OpenCode — Nemotron 3.5 Super VL (free)")]
+                currentIndex: Chiaki.settings.translateOcrEndpoint.indexOf("opencode.ai") >= 0 ? 1 : 0
+                onActivated: index => Chiaki.settings.applyTranslateOcrPreset(index === 1 ? "opencode" : "openrouter")
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                visible: dialog.visionReader
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Vision Model:")
+                visible: dialog.visionReader
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: dialog.visionReader
+                placeholderText: "nvidia/nemotron-3.5-super-vl:free"
+                text: Chiaki.settings.translateOcrModel
+                onEditingFinished: Chiaki.settings.translateOcrModel = text
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                visible: dialog.visionReader
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Vision Endpoint:")
+                visible: dialog.visionReader
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: dialog.visionReader
+                placeholderText: "https://openrouter.ai/api/v1/chat/completions"
+                text: Chiaki.settings.translateOcrEndpoint
+                onEditingFinished: Chiaki.settings.translateOcrEndpoint = text
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: dialog.visionReader
+                text: qsTr("OpenAI-compatible chat completions URL; a server on this machine works too.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Vision API Key:")
+                visible: dialog.visionReader
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: dialog.visionReader
+                echoMode: TextInput.Password
+                text: Chiaki.settings.translateOcrApiKey
+                onEditingFinished: Chiaki.settings.translateOcrApiKey = text
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: dialog.visionReader
+                text: qsTr("A free key from openrouter.ai/keys, kept only on this machine. The free tier allows about 20 reads a minute, so the reader spaces its reads out.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
                 text: qsTr("LLM Endpoint:")
                 visible: Chiaki.settings.translateEngine === "llm"
             }
@@ -293,7 +423,7 @@ DialogView {
                 wrapMode: Text.Wrap
                 font.pixelSize: 14
                 visible: Chiaki.settings.translateEngine === "local"
-                text: qsTr("Base URL holding <pair>/model.onnx, tokenizer.model and config.json.")
+                text: qsTr("Leave empty for the built-in Xenova ONNX models (e.g. en-cs, about 110 MB), or set a base URL holding <pair>/ with the same files.")
             }
 
             Label {
@@ -357,7 +487,15 @@ DialogView {
                     const preset = Chiaki.settings.translateRegionPreset;
                     return preset === "bottom" ? 1 : preset === "top" ? 2 : preset === "center" ? 3 : preset === "custom" ? 4 : 0;
                 }
-                onActivated: index => Chiaki.settings.translateRegionPreset = ["full", "bottom", "top", "center", "custom"][index]
+                onActivated: index => {
+                    Chiaki.settings.translateRegionPreset = ["full", "bottom", "top", "center", "custom"][index];
+                    // Picking the drawn area only makes sense with a drawing to confirm,
+                    // so it opens the editor straight away instead of changing nothing.
+                    if (index === 4 && Chiaki.window.translation) {
+                        dialog.close();
+                        Chiaki.window.translation.regionEditing = true;
+                    }
+                }
             }
 
             Label {

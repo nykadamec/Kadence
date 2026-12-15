@@ -35,6 +35,7 @@ Item {
         cantDisplayMessage.visible ||
         networkIndicatorButton.visible ||
         translationOverlay.visible ||
+        translationRegionEditor.visible ||
         translationStatus.visible ||
         bitrateWarning.visible ||
         fpsCounter.visible ||

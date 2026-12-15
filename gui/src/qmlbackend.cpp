@@ -635,6 +635,14 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     auto apply_translation = [this]() {
         if (!this->window || !this->window->translation())
             return;
+        // The reader comes first: configure() may restart the worker, and it should come
+        // back up with the engine the settings now say.
+        OcrVisionConfig ocr;
+        ocr.endpoint = this->settings->GetTranslateOcrEndpoint();
+        ocr.model = this->settings->GetTranslateOcrModel();
+        ocr.api_key = this->settings->GetTranslateOcrApiKey();
+        ocr.min_interval_ms = this->settings->GetTranslateOcrInterval();
+        this->window->translation()->setOcrConfig(this->settings->GetTranslateOcrEngine(), ocr);
         this->window->translation()->configure(this->settings->GetTranslateTarget(),
             this->settings->GetTranslateSource(), this->settings->GetTranslateInterval(),
             this->settings->GetTranslateEngine(), this->settings->GetTranslateFallback(),
@@ -661,6 +669,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::translateLlmApiKeyChanged, this, apply_translation);
     connect(settings_qml, &QmlSettings::translateGlossaryChanged, this, apply_translation);
     connect(settings_qml, &QmlSettings::translateModelBaseUrlChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateOcrChanged, this, apply_translation);
     // The translation belongs to one stream: when it ends, so does the translation. The
     // next stream starts with it off until it is switched on by hand again.
     connect(this, &QmlBackend::sessionChanged, this, [this](StreamSession *session) {

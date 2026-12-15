@@ -15,6 +15,11 @@
 //   ROBZPLAY_TRANSLATE_TEST_EXIT    quit once that picture has been translated
 //   ROBZPLAY_TRANSLATE_REGION       "x,y,w,h" normalised rectangle (0..1), overrides settings
 //   ROBZPLAY_TRANSLATE_ENGINE       google | local | llm, overrides settings
+//   ROBZPLAY_TRANSLATE_OCR          system | vision, overrides settings
+//   ROBZPLAY_TRANSLATE_OCR_ENDPOINT OpenAI-compatible URL for the vision reader
+//   ROBZPLAY_TRANSLATE_OCR_MODEL    model name for the vision reader
+//   ROBZPLAY_TRANSLATE_OCR_KEY      Bearer token for the vision reader
+//   ROBZPLAY_TRANSLATE_OCR_INTERVAL_MS  how often the vision reader may be asked
 
 #ifndef ROBZPLAY_GAMETRANSLATION_H
 #define ROBZPLAY_GAMETRANSLATION_H
@@ -68,6 +73,9 @@ public:
 
 	// Changes the languages Vision is asked to read. Called while the worker is stopped.
 	void setLanguages(const QStringList &languages);
+	// Which reader to use ("system" or "vision") and how the vision model is reached.
+	// Called while the worker is stopped: run() builds the reader when the thread starts.
+	void setOcrConfig(const QString &engine, const OcrVisionConfig &config);
 
 	// Takes ownership of the frame and replaces one that has not been read yet. The region
 	// is snapshotted with the job, so a settings change cannot shift the coordinates of a
@@ -77,6 +85,7 @@ public:
 	// so trying the pipeline never blocks the interface.
 	void submitImageFile(const QString &path, const QRectF &region);
 	void stop();
+	void resume();
 	// False when nothing new has been read since the last call.
 	bool takeResult(TranslationResult &result);
 
@@ -88,6 +97,8 @@ protected:
 
 private:
 	QStringList languages_;
+	QString ocr_engine_ = QStringLiteral("system");
+	OcrVisionConfig ocr_config_;
 	QMutex mutex_;
 	QWaitCondition wake_;
 	AVFrame *pending_ = nullptr;
@@ -103,7 +114,7 @@ class GameTranslation : public QObject
 	Q_OBJECT
 
 	Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
-	Q_PROPERTY(bool available READ available CONSTANT)
+	Q_PROPERTY(bool available READ available NOTIFY availableChanged)
 	Q_PROPERTY(QString status READ status NOTIFY statusChanged)
 	Q_PROPERTY(QVariantList boxes READ boxes NOTIFY boxesChanged)
 	Q_PROPERTY(int frameWidth READ frameWidth NOTIFY frameSizeChanged)
@@ -148,6 +159,10 @@ public:
 		const QString &llm_model, const QString &llm_api_key, const QString &glossary,
 		const QRectF &region, const QString &model_base_url);
 
+	// Which engine reads the picture ("system" or "vision") and where that vision model
+	// lives. Restarts the reader when it changes, so a new endpoint is used at once.
+	void setOcrConfig(const QString &engine, const OcrVisionConfig &config);
+
 	// Called from the frame thread for every decoded frame. Cheap when off or throttled.
 	void submitFrame(const AVFrame *frame);
 
@@ -162,6 +177,7 @@ public:
 signals:
 	void enabledChanged();
 	void statusChanged();
+	void availableChanged();
 	void boxesChanged();
 	void frameSizeChanged();
 	void regionEditingChanged();
@@ -192,6 +208,8 @@ private:
 	QString llm_endpoint_;
 	QString llm_model_;
 	QString llm_api_key_;
+	QString ocr_engine_ = QStringLiteral("system");
+	OcrVisionConfig ocr_config_;
 	QString glossary_;
 	QString model_base_url_;
 	QRectF region_ = QRectF(0.0, 0.0, 1.0, 1.0);
@@ -214,6 +232,10 @@ private:
 	bool translation_in_flight_ = false;
 	QStringList in_flight_texts_;
 	int backoff_ms_ = 1500;
+	// Identifies the current request, so a watchdog can tell a stale one from a live one.
+	quint64 in_flight_token_ = 0;
+	// Lines the engine could not translate, so one impossible phrase cannot be retried forever.
+	QHash<QString, int> line_failures_;
 
 	QNetworkAccessManager *network_ = nullptr;
 
@@ -223,6 +245,8 @@ private:
 	QString download_current_file_;
 	int model_download_progress_ = -1;
 	QStringList download_files_;
+	QStringList download_urls_;
+	int download_total_ = 0;
 
 	TranslationWorker *worker_ = nullptr;
 	std::atomic<int> enabled_{ 0 };

@@ -428,6 +428,45 @@ class Settings : public QObject
 		// except as the Authorization header to the endpoint above.
 		QString GetTranslateLlmApiKey() const { return settings.value("settings/translate_llm_api_key").toString(); }
 		void SetTranslateLlmApiKey(const QString &key) { settings.setValue("settings/translate_llm_api_key", key); }
+		// Which engine reads the picture. "system" is the platform reader (Apple Vision on
+		// macOS, nothing elsewhere); "vision" sends the frame to the vision model below,
+		// which reads stylised game fonts the system reader gives up on and is the only
+		// reader on Windows and Linux. Default stays "system": it is quicker and local.
+		QString GetTranslateOcrEngine() const
+		{
+			const QString engine = settings.value("settings/translate_ocr_engine", "system").toString();
+			return engine == "vision" ? engine : QStringLiteral("system");
+		}
+		void SetTranslateOcrEngine(const QString &engine)
+		{
+			settings.setValue("settings/translate_ocr_engine", engine == "vision" ? engine : QStringLiteral("system"));
+		}
+		// OpenRouter's free Nemotron VL by default: no card, and the model is good at OCR.
+		// The endpoint is a plain OpenAI-compatible chat completions URL, so OpenCode Zen or
+		// a local server can be used by pointing it somewhere else.
+		QString GetTranslateOcrEndpoint() const
+		{
+			const QString url = settings.value("settings/translate_ocr_endpoint",
+				"https://openrouter.ai/api/v1/chat/completions").toString().trimmed();
+			return url.isEmpty() ? QStringLiteral("https://openrouter.ai/api/v1/chat/completions") : url;
+		}
+		void SetTranslateOcrEndpoint(const QString &url) { settings.setValue("settings/translate_ocr_endpoint", url.trimmed()); }
+		QString GetTranslateOcrModel() const
+		{
+			const QString model = settings.value("settings/translate_ocr_model",
+				"nvidia/nemotron-3.5-super-vl:free").toString().trimmed();
+			return model.isEmpty() ? QStringLiteral("nvidia/nemotron-3.5-super-vl:free") : model;
+		}
+		void SetTranslateOcrModel(const QString &model) { settings.setValue("settings/translate_ocr_model", model.trimmed()); }
+		QString GetTranslateOcrApiKey() const { return settings.value("settings/translate_ocr_api_key").toString(); }
+		void SetTranslateOcrApiKey(const QString &key) { settings.setValue("settings/translate_ocr_api_key", key); }
+		// Free tiers count requests per minute, so the vision reader is only asked every few
+		// seconds; in between it hands the previous lines back.
+		int GetTranslateOcrInterval() const
+		{
+			return qBound(1000, settings.value("settings/translate_ocr_interval", 3000).toInt(), 15000);
+		}
+		void SetTranslateOcrInterval(int ms) { settings.setValue("settings/translate_ocr_interval", qBound(1000, ms, 15000)); }
 		// Optional glossary/instructions handed to the LLM engine (names, item terms).
 		QString GetTranslateGlossary() const { return settings.value("settings/translate_glossary").toString(); }
 		void SetTranslateGlossary(const QString &text) { settings.setValue("settings/translate_glossary", text); }

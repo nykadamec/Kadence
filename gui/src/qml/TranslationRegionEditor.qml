@@ -2,11 +2,12 @@ import QtQuick
 
 import org.streetpea.chiaking
 
-// Draws the screen region the translation reads. Drag inside the frame to draw a new
-// rectangle, drag it to move it, drag a corner to resize. Enter (or the Save button)
-// stores it as the custom region, Esc (or Cancel) leaves the settings untouched.
-// Coordinates are normalised to the stream frame, using the same letterboxed area the
-// overlay draws the translated lines in, so what is drawn here is what gets read.
+// Draws the screen region the translation reads. Drag on the picture to draw a new
+// rectangle (also when the current one covers everything), drag inside a smaller
+// rectangle to move it, drag a corner handle to resize. Enter (or Save) stores it as
+// the custom region, Esc (or Cancel) leaves the settings untouched. Coordinates are
+// normalised to the stream frame, using the same letterboxed area the overlay draws
+// the translated lines in, so what is drawn here is what gets read.
 Item {
     id: editor
 
@@ -31,6 +32,11 @@ Item {
     property real startY: 0
     property real moveDX: 0
     property real moveDY: 0
+    // Rectangle as it was when a corner drag started; resizing always recomputes from it.
+    property real origX: 0
+    property real origY: 0
+    property real origW: 0
+    property real origH: 0
 
     function clampX(v) { return Math.max(area.x, Math.min(area.x + area.width, v)); }
     function clampY(v) { return Math.max(area.y, Math.min(area.y + area.height, v)); }
@@ -54,14 +60,62 @@ Item {
         if (translation)
             translation.regionEditing = false;
     }
+    function startResize(which) {
+        corner = which;
+        origX = sel.x;
+        origY = sel.y;
+        origW = sel.width;
+        origH = sel.height;
+        mode = "resizing";
+    }
+    function resizeTo(px, py) {
+        const minSize = 12;
+        let left = origX;
+        let top = origY;
+        let right = origX + origW;
+        let bottom = origY + origH;
+        if (corner === "tl" || corner === "bl")
+            left = Math.max(area.x, Math.min(px, right - minSize));
+        if (corner === "tr" || corner === "br")
+            right = Math.min(area.x + area.width, Math.max(px, left + minSize));
+        if (corner === "tl" || corner === "tr")
+            top = Math.max(area.y, Math.min(py, bottom - minSize));
+        if (corner === "bl" || corner === "br")
+            bottom = Math.min(area.y + area.height, Math.max(py, top + minSize));
+        sel.x = left;
+        sel.y = top;
+        sel.width = right - left;
+        sel.height = bottom - top;
+    }
+
+    // While the window is streaming, every mouse and key event goes to the session unless
+    // something asks for them back; without this the editor is painted over a stream that
+    // eats the drag and both buttons. Grabbing is counted, so it has to be released exactly
+    // once - hence the flag rather than a bare call in each handler.
+    property bool grabbed: false
+    function setGrabbed(on) {
+        if (!Chiaki.window || on === grabbed)
+            return;
+        grabbed = on;
+        if (on)
+            Chiaki.window.grabInput();
+        else
+            Chiaki.window.releaseInput();
+    }
 
     onVisibleChanged: {
+        setGrabbed(visible);
         if (visible) {
             forceActiveFocus();
             loadFromSettings();
         }
     }
-    Component.onCompleted: if (visible) loadFromSettings()
+    Component.onCompleted: {
+        if (visible) {
+            setGrabbed(true);
+            loadFromSettings();
+        }
+    }
 
     Keys.onPressed: (event) => {
         if (event.key === Qt.Key_Escape) {
@@ -73,64 +127,35 @@ Item {
         }
     }
 
-    // Dim everything outside the chosen region so it is obvious what will be read.
-    Rectangle {
-        anchors.fill: parent
-        color: "#80000000"
-        visible: false
-    }
+    readonly property int edgeZone: 20
 
-    Rectangle {
-        id: sel
-        z: 5
-        color: "#33ffffff"
-        border.color: "#ffffff"
-        border.width: 2
-
-        function handle(c) {
-            if (c === "tl") return Qt.point(x, y);
-            if (c === "tr") return Qt.point(x + width, y);
-            if (c === "bl") return Qt.point(x, y + height);
-            return Qt.point(x + width, y + height);
-        }
-
-        Repeater {
-            model: ["tl", "tr", "bl", "br"]
-            delegate: Rectangle {
-                required property string modelData
-                readonly property point anchorPt: sel.handle(modelData)
-                x: anchorPt.x - width / 2
-                y: anchorPt.y - height / 2
-                width: 16
-                height: 16
-                radius: 3
-                color: "#ffffff"
-                border.color: "#000000"
-                border.width: 1
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.SizeAllCursor
-                    onPressed: (mouse) => {
-                        editor.mode = "resizing";
-                        editor.corner = parent.parent.modelData;
-                        editor.forceActiveFocus();
-                        mouse.accepted = true;
-                    }
-                    onReleased: editor.mode = "idle"
-                }
-            }
-        }
+    // The handles sit on the corners; grabbing the border moves the rectangle and
+    // dragging anywhere else draws a new one.
+    function nearBorder(px, py) {
+        if (sel.width <= 0 || sel.height <= 0)
+            return false;
+        const inside = px >= sel.x && px <= sel.x + sel.width
+            && py >= sel.y && py <= sel.y + sel.height;
+        if (!inside)
+            return false;
+        const zone = Math.min(edgeZone, sel.width / 3, sel.height / 3);
+        return px - sel.x <= zone || sel.x + sel.width - px <= zone
+            || py - sel.y <= zone || sel.y + sel.height - py <= zone;
     }
 
     MouseArea {
+        id: surface
         anchors.fill: parent
-        cursorShape: Qt.CrossCursor
+        hoverEnabled: true
+        cursorShape: editor.nearBorder(mouseX, mouseY) ? Qt.SizeAllCursor : Qt.CrossCursor
         onPressed: (mouse) => {
             editor.forceActiveFocus();
             const px = editor.clampX(mouse.x);
             const py = editor.clampY(mouse.y);
-            const inside = px >= sel.x && px <= sel.x + sel.width && py >= sel.y && py <= sel.y + sel.height;
-            if (inside) {
+            // Drawing is the default: a press inside the rectangle used to try to move
+            // it, and since a large rectangle has almost no room to move it looked as
+            // if dragging did nothing at all.
+            if (editor.nearBorder(px, py)) {
                 editor.mode = "moving";
                 editor.moveDX = px - sel.x;
                 editor.moveDY = py - sel.y;
@@ -157,34 +182,59 @@ Item {
                 sel.x = Math.max(area.x, Math.min(area.x + area.width - sel.width, px - editor.moveDX));
                 sel.y = Math.max(area.y, Math.min(area.y + area.height - sel.height, py - editor.moveDY));
             } else if (editor.mode === "resizing") {
-                const c = editor.corner;
-                if (c === "tl") {
-                    const nw = Math.max(8, sel.x + sel.width - px);
-                    const nh = Math.max(8, sel.y + sel.height - py);
-                    sel.x = sel.x + sel.width - nw;
-                    sel.y = sel.y + sel.height - nh;
-                    sel.width = nw;
-                    sel.height = nh;
-                } else if (c === "tr") {
-                    sel.width = Math.max(8, px - sel.x);
-                    const nh = Math.max(8, sel.y + sel.height - py);
-                    sel.y = sel.y + sel.height - nh;
-                    sel.height = nh;
-                } else if (c === "bl") {
-                    const nw = Math.max(8, sel.x + sel.width - px);
-                    sel.x = sel.x + sel.width - nw;
-                    sel.width = nw;
-                    sel.height = Math.max(8, py - sel.y);
-                } else {
-                    sel.width = Math.max(8, px - sel.x);
-                    sel.height = Math.max(8, py - sel.y);
-                }
+                editor.resizeTo(px, py);
             }
         }
         onReleased: {
             if (editor.mode === "drawing" && (sel.width < 8 || sel.height < 8))
                 editor.loadFromSettings();
             editor.mode = "idle";
+        }
+    }
+
+    Rectangle {
+        id: sel
+        z: 5
+        color: "#33ffffff"
+        border.color: "#ffffff"
+        border.width: 2
+
+        // The delegates are children of this rectangle, so their x/y are relative to it;
+        // using the rectangle's own position here (as before) pushed every handle off-screen.
+        Repeater {
+            model: ["tl", "tr", "bl", "br"]
+            delegate: Rectangle {
+                id: handle
+                required property string modelData
+                readonly property string cornerName: modelData
+                readonly property bool leftSide: cornerName === "tl" || cornerName === "bl"
+                readonly property bool topSide: cornerName === "tl" || cornerName === "tr"
+                x: leftSide ? -width / 2 : sel.width - width / 2
+                y: topSide ? -height / 2 : sel.height - height / 2
+                width: 18
+                height: 18
+                radius: 3
+                color: "#ffffff"
+                border.color: "#000000"
+                border.width: 1
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: handle.cornerName === "tl" || handle.cornerName === "br"
+                        ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+                    onPressed: (mouse) => {
+                        editor.forceActiveFocus();
+                        editor.startResize(handle.cornerName);
+                        mouse.accepted = true;
+                    }
+                    onPositionChanged: (mouse) => {
+                        // The grab is on this handle, so its coordinates are local to it;
+                        // map back into the editor before resizing.
+                        const p = mapToItem(editor, mouse.x, mouse.y);
+                        editor.resizeTo(editor.clampX(p.x), editor.clampY(p.y));
+                    }
+                    onReleased: editor.mode = "idle"
+                }
+            }
         }
     }
 

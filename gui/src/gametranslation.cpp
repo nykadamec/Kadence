@@ -267,6 +267,15 @@ void TranslationWorker::setLanguages(const QStringList &languages)
 	languages_ = languages;
 }
 
+void TranslationWorker::setOcrConfig(const QString &engine, const OcrVisionConfig &config)
+{
+	// Read by run() when the thread starts, so the caller stops the worker first; the lock
+	// is only there for the restart, where the old thread and this write can overlap.
+	QMutexLocker locker(&mutex_);
+	ocr_engine_ = engine == QStringLiteral("vision") ? QStringLiteral("vision") : QStringLiteral("system");
+	ocr_config_ = config;
+}
+
 void TranslationWorker::submitImageFile(const QString &path, const QRectF &region)
 {
 	{
@@ -287,6 +296,9 @@ void TranslationWorker::stop()
 	if (!wait(5000))
 	{
 		qCWarning(robzTranslate) << "the translation worker did not stop in time";
+		// It is still inside a slow pass. Clearing the flag lets it carry on instead of
+		// returning to a run() that exits at once and leaves the worker dead for good.
+		stopping_.store(false, std::memory_order_release);
 		return;
 	}
 	stopping_.store(false, std::memory_order_release);
@@ -295,6 +307,12 @@ void TranslationWorker::stop()
 	if (pending_)
 		av_frame_free(&pending_);
 	pending_image_path_.clear();
+}
+
+void TranslationWorker::resume()
+{
+	// A previous stop() may have been cut short while the thread was still running.
+	stopping_.store(false, std::memory_order_release);
 }
 
 bool TranslationWorker::takeResult(TranslationResult &result)
@@ -309,7 +327,10 @@ bool TranslationWorker::takeResult(TranslationResult &result)
 
 void TranslationWorker::run()
 {
-	OcrBackend *backend = createOcrBackend();
+	// The system reader is quick and local; the vision reader is slower, needs the network
+	// and reads fonts the system one gives up on. Which one, and where it lives, comes from
+	// the settings through setOcrConfig() before the thread starts.
+	OcrBackend *backend = createOcrBackend(ocr_engine_, ocr_config_);
 	SwsContext *sws = nullptr;
 
 	while (!stopping_.load(std::memory_order_acquire))
@@ -541,6 +562,7 @@ void GameTranslation::configure(const QString &target, const QString &source, in
 
 	// Translations already in the cache were made for the old pair of languages/engine.
 	cache_.clear();
+	line_failures_.clear();
 	pending_texts_.clear();
 	queued_texts_.clear();
 	translation_in_flight_ = false;
@@ -569,9 +591,64 @@ void GameTranslation::configure(const QString &target, const QString &source, in
 
 bool GameTranslation::available() const
 {
-	std::unique_ptr<OcrBackend> backend(createOcrBackend());
+	// The reader the settings chose: the platform one, or the vision model. Windows and
+	// Linux only have the second.
+	std::unique_ptr<OcrBackend> backend(createOcrBackend(ocr_engine_, ocr_config_));
 	QString error;
 	return backend->available(&error);
+}
+
+void GameTranslation::setOcrConfig(const QString &engine, const OcrVisionConfig &config)
+{
+	OcrVisionConfig new_config = config;
+	new_config.endpoint = new_config.endpoint.trimmed();
+	new_config.model = new_config.model.trimmed();
+	new_config.min_interval_ms = qBound(1000, new_config.min_interval_ms, 15000);
+
+	QString new_engine = engine == QStringLiteral("vision") ? QStringLiteral("vision") : QStringLiteral("system");
+
+	// Trying it from a terminal: the environment wins, the same way the engine and the
+	// region do, so the reader can be swapped without clicking through the settings.
+	const QString env_engine = qEnvironmentVariable("ROBZPLAY_TRANSLATE_OCR");
+	if (!env_engine.isEmpty())
+		new_engine = env_engine == QStringLiteral("vision") ? QStringLiteral("vision") : QStringLiteral("system");
+	const QString env_endpoint = qEnvironmentVariable("ROBZPLAY_TRANSLATE_OCR_ENDPOINT");
+	if (!env_endpoint.isEmpty())
+		new_config.endpoint = env_endpoint;
+	const QString env_model = qEnvironmentVariable("ROBZPLAY_TRANSLATE_OCR_MODEL");
+	if (!env_model.isEmpty())
+		new_config.model = env_model;
+	const QString env_key = qEnvironmentVariable("ROBZPLAY_TRANSLATE_OCR_KEY");
+	if (!env_key.isEmpty())
+		new_config.api_key = env_key;
+	const int env_interval = qEnvironmentVariableIntValue("ROBZPLAY_TRANSLATE_OCR_INTERVAL_MS");
+	if (env_interval > 0)
+		new_config.min_interval_ms = qBound(500, env_interval, 60000);
+
+	const bool changed = new_engine != ocr_engine_ || new_config.endpoint != ocr_config_.endpoint
+		|| new_config.model != ocr_config_.model || new_config.api_key != ocr_config_.api_key
+		|| new_config.min_interval_ms != ocr_config_.min_interval_ms;
+	ocr_engine_ = new_engine;
+	ocr_config_ = new_config;
+	if (!changed)
+		return;
+
+	if (new_engine == QStringLiteral("vision"))
+		qCInfo(robzTranslate).noquote() << QStringLiteral("text reader: vision model %1, one read every %2 ms")
+			.arg(new_config.model).arg(new_config.min_interval_ms);
+	else
+		qCInfo(robzTranslate).noquote() << "text reader: the system one";
+	emit availableChanged();
+
+	// The reader is built when the worker thread starts, so it has to be restarted for a
+	// new endpoint or model to take effect.
+	if (worker_)
+		worker_->setOcrConfig(ocr_engine_, ocr_config_);
+	if (worker_ && worker_->isRunning())
+	{
+		worker_->stop();
+		startWorker();
+	}
 }
 
 void GameTranslation::setRegionEditing(bool editing)
@@ -596,6 +673,7 @@ void GameTranslation::setEnabled(bool enabled)
 		boxes_.clear();
 		pending_texts_.clear();
 		queued_texts_.clear();
+		line_failures_.clear();
 		translation_in_flight_ = false;
 		in_flight_texts_.clear();
 		empty_passes_ = 0;
@@ -605,7 +683,7 @@ void GameTranslation::setEnabled(bool enabled)
 		return;
 	}
 
-	std::unique_ptr<OcrBackend> backend(createOcrBackend());
+	std::unique_ptr<OcrBackend> backend(createOcrBackend(ocr_engine_, ocr_config_));
 	QString error;
 	if (!backend->available(&error))
 	{
@@ -626,6 +704,7 @@ void GameTranslation::startWorker()
 	if (!worker_ || worker_->isRunning())
 		return;
 	last_submit_us_.store(0, std::memory_order_relaxed);
+	worker_->resume();
 	worker_->start();
 }
 
@@ -756,6 +835,7 @@ void GameTranslation::requestTranslations()
 	}
 	translation_in_flight_ = true;
 	in_flight_texts_ = texts;
+	const quint64 token = ++in_flight_token_;
 
 	const QString source = source_;
 	const QString target = target_;
@@ -763,17 +843,43 @@ void GameTranslation::requestTranslations()
 	auto finish = [this, texts, keys](const TranslationOutcome &outcome) {
 		finishTranslations(outcome, texts, keys);
 	};
+	// A backend that never calls back would otherwise leave the flag set and stop every
+	// later request for the rest of the session.
+	QTimer::singleShot(30000, this, [this, token]() {
+		if (!translation_in_flight_ || in_flight_token_ != token)
+			return;
+		qCWarning(robzTranslate) << "the translation engine stopped responding";
+		translation_in_flight_ = false;
+		in_flight_texts_.clear();
+		setStatus(QStringLiteral("the translation engine stopped responding"));
+		QTimer::singleShot(backoff_ms_, this, &GameTranslation::requestTranslations);
+	});
 	if (backend_->id() == QStringLiteral("local"))
 	{
 		// Offline inference takes long enough that running it on the interface thread
 		// would show during the stream; the network engines are already asynchronous.
 		TranslationBackend *backend = backend_;
 		QThreadPool::globalInstance()->start([backend, texts, source, target, glossary, finish, this]() {
-			backend->translate(texts, source, target, glossary,
-				[this, finish](const TranslationOutcome &outcome) {
-					QMetaObject::invokeMethod(this, [this, finish, outcome]() { finish(outcome); },
-						Qt::QueuedConnection);
-				});
+			auto deliver = [this, finish](const TranslationOutcome &outcome) {
+				QMetaObject::invokeMethod(this, [finish, outcome]() { finish(outcome); },
+					Qt::QueuedConnection);
+			};
+			try
+			{
+				backend->translate(texts, source, target, glossary, deliver);
+			}
+			catch (const std::exception &exception)
+			{
+				TranslationOutcome outcome;
+				outcome.error = QString::fromUtf8(exception.what());
+				deliver(outcome);
+			}
+			catch (...)
+			{
+				TranslationOutcome outcome;
+				outcome.error = QStringLiteral("the offline engine failed");
+				deliver(outcome);
+			}
 		});
 		return;
 	}
@@ -809,11 +915,25 @@ void GameTranslation::finishTranslations(const TranslationOutcome &outcome, cons
 		cache_.clear();
 	for (int i = 0; i < keys.size() && i < outcome.results.size(); ++i)
 	{
-		if (outcome.results.at(i).isEmpty())
+		const QString &result = outcome.results.at(i);
+		if (result.isEmpty())
+		{
+			// Three tries, then leave the line out. A phrase the engine cannot handle
+			// must not keep the rest of the screen waiting for the whole session.
+			const int failures = line_failures_.value(keys.at(i)) + 1;
+			line_failures_.insert(keys.at(i), failures);
+			if (failures >= 3)
+			{
+				cache_.insert(keys.at(i), QString());
+				qCWarning(robzTranslate).noquote()
+					<< QStringLiteral("gave up on a line: \"%1\"").arg(texts.at(i));
+			}
 			continue;
-		cache_.insert(keys.at(i), outcome.results.at(i));
+		}
+		line_failures_.remove(keys.at(i));
+		cache_.insert(keys.at(i), result);
 		qCInfo(robzTranslate).noquote() << QStringLiteral("\"%1\" -> \"%2\"")
-			.arg(texts.at(i), outcome.results.at(i));
+			.arg(texts.at(i), result);
 	}
 
 	publishBoxes();
@@ -862,19 +982,46 @@ void GameTranslation::downloadModel(const QString &pair)
 {
 	if (download_reply_)
 		return;
-	if (model_base_url_.trimmed().isEmpty())
-	{
-		setStatus(QStringLiteral("Set a translation model download URL first"));
-		return;
-	}
 	if (pair.trimmed().isEmpty())
 	{
 		setStatus(QStringLiteral("Choose a language pair to download"));
 		return;
 	}
 
+	// The quantized Marian pair from the Xenova ONNX mirror of the Helsinki-NLP model:
+	// ~110 MB in six files. With no custom base URL this is where "Download en-cs" gets
+	// them from; a custom base URL is expected to hold the same file names under <pair>/.
+	const QStringList file_names = {
+		QStringLiteral("encoder_model_quantized.onnx"),
+		QStringLiteral("decoder_model_quantized.onnx"),
+		QStringLiteral("source.spm"),
+		QStringLiteral("target.spm"),
+		QStringLiteral("vocab.json"),
+		QStringLiteral("generation_config.json"),
+	};
+
 	download_pair_ = pair;
-	download_files_ = { QStringLiteral("model.onnx"), QStringLiteral("tokenizer.model"), QStringLiteral("config.json") };
+	download_files_ = file_names;
+	download_urls_.clear();
+	const QString base = model_base_url_.trimmed().remove(QRegularExpression(QStringLiteral("/$")));
+	if (!base.isEmpty())
+	{
+		for (const QString &file_name : file_names)
+			download_urls_.append(base + QLatin1Char('/') + pair + QLatin1Char('/') + file_name);
+	}
+	else
+	{
+		const QString repo = QStringLiteral("https://huggingface.co/Xenova/opus-mt-%1/resolve/main").arg(pair);
+		download_urls_ = {
+			repo + QStringLiteral("/onnx/encoder_model_quantized.onnx"),
+			repo + QStringLiteral("/onnx/decoder_model_quantized.onnx"),
+			repo + QStringLiteral("/source.spm"),
+			repo + QStringLiteral("/target.spm"),
+			repo + QStringLiteral("/vocab.json"),
+			repo + QStringLiteral("/generation_config.json"),
+		};
+	}
+	download_total_ = download_files_.size();
 	model_download_progress_ = 0;
 	emit modelDownloadChanged();
 
@@ -892,8 +1039,7 @@ void GameTranslation::startNextModelFile()
 	}
 
 	download_current_file_ = download_files_.takeFirst();
-	const QString url_text = model_base_url_.remove(QRegularExpression(QStringLiteral("/$")))
-		+ QLatin1Char('/') + download_pair_ + QLatin1Char('/') + download_current_file_;
+	const QString url_text = download_urls_.takeFirst();
 	QNetworkRequest request{QUrl(url_text)};
 	request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RobzPlay/1.0"));
 	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -920,8 +1066,9 @@ void GameTranslation::startNextModelFile()
 	connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
 		if (total > 0)
 		{
-			const int done_files = 3 - download_files_.size() - 1;
-			model_download_progress_ = qBound(0, done_files * 100 + static_cast<int>(received * 100 / total), 99);
+			const int done_files = download_total_ - download_files_.size() - 1;
+			const int total_files = qMax(1, download_total_);
+			model_download_progress_ = qBound(0, (done_files * 100 + static_cast<int>(received * 100 / total)) / total_files, 99);
 			emit modelDownloadChanged();
 		}
 	});
@@ -973,6 +1120,7 @@ void GameTranslation::cancelModelDownload()
 	if (download_reply_)
 		download_reply_->abort();
 	download_files_.clear();
+	download_urls_.clear();
 	download_pair_.clear();
 	model_download_progress_ = -1;
 	emit modelDownloadChanged();

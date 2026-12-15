@@ -46,4 +46,25 @@ public:
 // can do anything.
 OcrBackend *createOcrBackend();
 
+// Reading the picture with a vision model instead of the platform engine. It is slower and
+// needs the network, but it reads stylised game fonts the system engine gives up on, and
+// it is the only reader on Windows and Linux.
+struct OcrVisionConfig
+{
+	// OpenAI-compatible chat completions URL, e.g.
+	// https://openrouter.ai/api/v1/chat/completions
+	QString endpoint;
+	// Model name as the endpoint knows it, e.g. nvidia/nemotron-3.5-super-vl:free
+	QString model;
+	// Sent as a Bearer token; empty means no Authorization header.
+	QString api_key;
+	// Free tiers count requests per minute, so reads are spaced out; until the next one is
+	// due the previous lines are handed back again instead of the screen going blank.
+	int min_interval_ms = 3000;
+};
+
+// "system" reads with the engine above, "vision" sends the picture to the model in config.
+// Never null; ask available() whether it can do anything.
+OcrBackend *createOcrBackend(const QString &engine, const OcrVisionConfig &config);
+
 #endif // ROBZPLAY_OCRBACKEND_H

@@ -856,12 +856,38 @@ DialogView {
 
                         C.SettingRow {
                             title: qsTr("Translation Engine")
-                            note: qsTr("Default: Online (free)")
+                            note: qsTr("Default: Online (free). Download an offline model in the Screen Translation dialog (Ctrl+O, sliders button).")
                             control: C.ComboBox {
                                 implicitWidth: 280
                                 model: [qsTr("Online (free)"), qsTr("Offline model"), qsTr("LLM API")]
                                 currentIndex: Chiaki.settings.translateEngine === "local" ? 1 : (Chiaki.settings.translateEngine === "llm" ? 2 : 0)
                                 onActivated: index => Chiaki.settings.translateEngine = index === 1 ? "local" : (index === 2 ? "llm" : "google")
+                            }
+                        }
+
+                        // Which engine reads the picture. The vision model's endpoint and
+                        // model name live in the Screen Translation dialog; its key is needed
+                        // here too, because it cannot be typed in before a stream starts.
+                        C.SettingRow {
+                            title: qsTr("Text Reader")
+                            note: qsTr("System is Apple Vision: quick, local, macOS only. The vision model reads stylised game fonts better and works on every platform.")
+                            control: C.ComboBox {
+                                implicitWidth: 280
+                                model: [qsTr("System (fast, local)"), qsTr("Vision model (cloud)")]
+                                currentIndex: Chiaki.settings.translateOcrEngine === "vision" ? 1 : 0
+                                onActivated: index => Chiaki.settings.translateOcrEngine = index === 1 ? "vision" : "system"
+                            }
+                        }
+
+                        C.SettingRow {
+                            title: qsTr("Vision API Key")
+                            note: qsTr("A free key from openrouter.ai/keys. The free tier allows about 20 reads a minute, so the reader spaces them out. Model and endpoint: Screen Translation settings (Ctrl+O).")
+                            visible: Chiaki.settings.translateOcrEngine === "vision"
+                            control: C.TextField {
+                                implicitWidth: 280
+                                echoMode: TextInput.Password
+                                text: Chiaki.settings.translateOcrApiKey
+                                onEditingFinished: Chiaki.settings.translateOcrApiKey = text
                             }
                         }
 
