@@ -289,21 +289,67 @@ class Settings : public QObject
 		void SetFrameGenFlowDivisor(int divisor)   { settings.setValue("settings/framegen_flow_divisor", qBound(0, divisor, 4)); }
 		bool GetFrameGenAutoScale() const          { return settings.value("settings/framegen_auto_scale", true).toBool(); }
 		void SetFrameGenAutoScale(bool enabled)    { settings.setValue("settings/framegen_auto_scale", enabled); }
+		// Target rate of frame generation. 0 follows the monitor's refresh rate (A4): 60 on a
+		// 60 Hz screen, 120 on a ProMotion one, so the cadence matches the display instead of
+		// a fixed choice.
+		int GetFrameGenTargetFpsRaw() const
+		{
+			const int value = settings.value("settings/framegen_target_fps", 60).toInt();
+			return value == 0 ? 0 : (value >= 100 ? 120 : 60);
+		}
 		int GetFrameGenTargetFps() const
 		{
-			return settings.value("settings/framegen_target_fps", 60).toInt() >= 100 ? 120 : 60;
+			const int value = GetFrameGenTargetFpsRaw();
+			return value == 0 ? 60 : value;
 		}
-		void SetFrameGenTargetFps(int fps)         { settings.setValue("settings/framegen_target_fps", fps >= 100 ? 120 : 60); }
+		void SetFrameGenTargetFps(int fps)         { settings.setValue("settings/framegen_target_fps", qBound(0, fps, 120)); }
 		bool GetFrameGenProtectStatic() const      { return settings.value("settings/framegen_protect_static", true).toBool(); }
 		void SetFrameGenProtectStatic(bool enabled) { settings.setValue("settings/framegen_protect_static", enabled); }
+		// Damp the flicker of fine patterns in generated frames (A5): where the two real
+		// frames agree, a generated pixel leans on the previous generated frame. Off by
+		// default: it is an extra pass over every pixel, and the plain picture is what the
+		// app showed before this existed.
+		bool GetFrameGenDampFlicker() const         { return settings.value("settings/framegen_damp_flicker", false).toBool(); }
+		void SetFrameGenDampFlicker(bool enabled)   { settings.setValue("settings/framegen_damp_flicker", enabled); }
+		// Smooth dips below the game's frame rate (robzfg::OutputTimeline::setDipSmoothing):
+		// a hole gets a generated picture in every slot, the picture delay grows by a slot.
+		// Off by default: it changes the timing of everything after a dip, so it is opt-in.
+		bool GetFrameGenDipSmoothing() const        { return settings.value("settings/framegen_dip_smoothing", false).toBool(); }
+		void SetFrameGenDipSmoothing(bool enabled)  { settings.setValue("settings/framegen_dip_smoothing", enabled); }
+		// The game is locked at 30 fps: every second stream slot is a repeat, whatever the
+		// picture says (see FrameGenStage::Config::force_30fps).
+		bool GetFrameGenForce30Fps() const          { return settings.value("settings/framegen_force_30fps", false).toBool(); }
+		void SetFrameGenForce30Fps(bool enabled)    { settings.setValue("settings/framegen_force_30fps", enabled); }
+		// Test mode: every other frame is left out, generated again and compared with the real
+		// one, so the quality of frame generation can be checked on a 60 fps game.
+		bool GetFrameGenTestMode() const            { return settings.value("settings/framegen_test_mode", false).toBool(); }
+		void SetFrameGenTestMode(bool enabled)      { settings.setValue("settings/framegen_test_mode", enabled); }
+		// Stream recovery: reconnect on its own when a running stream drops.
+		bool GetAutoReconnect() const               { return settings.value("settings/auto_reconnect", true).toBool(); }
+		void SetAutoReconnect(bool enabled)         { settings.setValue("settings/auto_reconnect", enabled); }
+		// HDR streams are tone mapped to SDR for displays that are not HDR.
+		bool GetHdrToSdr() const                    { return settings.value("settings/hdr_to_sdr", true).toBool(); }
+		void SetHdrToSdr(bool enabled)              { settings.setValue("settings/hdr_to_sdr", enabled); }
+		// Colour look: path to a .cube 3D LUT, empty for none (applied by libplacebo).
+		QString GetLutPath() const                  { return settings.value("settings/lut_path", "").toString(); }
+		void SetLutPath(const QString &path)        { settings.setValue("settings/lut_path", path); }
+		// Warn when the console sends much less than the bitrate set in the stream settings.
+		bool GetLowBitrateWarning() const           { return settings.value("settings/low_bitrate_warning", true).toBool(); }
+		void SetLowBitrateWarning(bool enabled)     { settings.setValue("settings/low_bitrate_warning", enabled); }
+		// Show the stream check (a short summary) when the stream ends.
+		bool GetStreamReport() const                { return settings.value("settings/stream_report", true).toBool(); }
+		void SetStreamReport(bool enabled)          { settings.setValue("settings/stream_report", enabled); }
 		// Robz Play AI Super Resolution (upscale):
 		//   0 = Off, 1 = Auto (next step above the stream resolution),
 		//   2 = 1080p, 3 = 1440p, 4 = 4K. Off by default until the model is bundled.
 		int GetSuperResolution() const             { return qBound(0, settings.value("settings/super_resolution", 0).toInt(), 4); }
 		void SetSuperResolution(int mode)           { settings.setValue("settings/super_resolution", qBound(0, mode, 4)); }
-		// Robz Play screen translation: off until asked for, Czech by default, source detected
-		bool GetTranslateEnabled() const           { return settings.value("settings/translate_enabled", false).toBool(); }
-		void SetTranslateEnabled(bool enabled)     { settings.setValue("settings/translate_enabled", enabled); }
+		// Which super resolution model: "anime" is the bundled one (made for cartoons);
+		// "real" uses a model from the app's data folder, for real footage (C1).
+		QString GetSuperResModel() const            { return settings.value("settings/superres_model", "anime").toString() == "real" ? "real" : "anime"; }
+		void SetSuperResModel(const QString &model) { settings.setValue("settings/superres_model", model == "real" ? "real" : "anime"); }
+		// Robz Play screen translation: Czech by default, source detected. The on/off switch
+		// is not stored: the translation only ever starts when the user asks for it.
 		QString GetTranslateTarget() const         { return settings.value("settings/translate_target", "cs").toString(); }
 		void SetTranslateTarget(const QString &language) { settings.setValue("settings/translate_target", language); }
 		QString GetTranslateSource() const         { return settings.value("settings/translate_source", "").toString(); }
@@ -352,8 +398,17 @@ class Settings : public QObject
 		void SetMoltenVkArgBuffers(bool enabled)   { settings.setValue("settings/mvk_arg_buffers", enabled); }
 		bool GetShowFpsCounter() const             { return settings.value("settings/show_fps_counter", true).toBool(); }
 		void SetShowFpsCounter(bool enabled)       { settings.setValue("settings/show_fps_counter", enabled); }
-		QString GetFrameGenModel() const           { return settings.value("settings/framegen_model", "rife-v4.6").toString(); }
-		void SetFrameGenModel(const QString &name) { settings.setValue("settings/framegen_model", name); }
+		// Which RIFE model frame generation runs: the name of a folder under the app's
+		// models directory. Takes effect with the next stream.
+		QString GetFrameGenModel() const
+		{
+			return settings.value("settings/framegen_model", "rife-v4.6").toString();
+		}
+		void SetFrameGenModel(const QString &name)
+		{
+			if(!name.isEmpty())
+				settings.setValue("settings/framegen_model", name);
+		}
 		// Comparison view: the left half of the picture shows the real frames only (what the
 		// console sends: 30 FPS for a 30 FPS game), the right half what frame generation makes
 		bool GetFrameGenCompare() const             { return settings.value("settings/framegen_compare", false).toBool(); }
@@ -508,6 +563,19 @@ class Settings : public QObject
 		 */
 		unsigned int GetAudioBufferSize() const;
 		void SetAudioBufferSize(unsigned int size);
+
+		/**
+		 * Audio buffer used while "Low Latency Mode" is active: 3840 bytes, which
+		 * is 20 ms of 48 kHz stereo 16-bit audio.
+		 */
+		static constexpr unsigned int LowLatencyAudioBufferSize = 3840;
+
+		/**
+		 * Audio buffer size to restore when "Low Latency Mode" is turned off.
+		 * @return 0 if no value has been saved
+		 */
+		unsigned int GetAudioBufferSizeSaved() const;
+		void SetAudioBufferSizeSaved(unsigned int size);
 		
 		QString GetAudioOutDevice() const;
 		void SetAudioOutDevice(QString device_name);

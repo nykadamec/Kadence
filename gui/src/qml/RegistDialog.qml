@@ -7,7 +7,7 @@ import org.streetpea.chiaking
 
 import "controls" as C
 
-// Robz Play: registering a console, step by step. The form is on the left with its buttons
+// Kadence: registering a console, step by step. The form is on the left with its buttons
 // under it; the right side says what the step is for, why it is needed and what to do on
 // the console, so that someone setting it up for the first time knows the way.
 DialogView {
@@ -39,17 +39,17 @@ DialogView {
     title: qsTr("Register Console")
     buttonVisible: false
 
-    readonly property color cBg: "#141110"
-    readonly property color cSurface: "#1D1816"
-    readonly property color cInset: "#171312"
-    readonly property color cBorder: "#3B302B"
-    readonly property color cText: "#FBF4EC"
-    readonly property color cMuted: "#CDBFB4"
-    readonly property color cFaint: "#A08F84"
-    readonly property color cAccent: "#E4845E"
-    readonly property color cOnAccent: "#141110"
-    readonly property color cGood: "#8DB580"
-    readonly property color cWarn: "#D9A65A"
+    readonly property color cBg: Theme.ink
+    readonly property color cSurface: Theme.panel
+    readonly property color cInset: Theme.ink2
+    readonly property color cBorder: Theme.line
+    readonly property color cText: Theme.txt
+    readonly property color cMuted: Theme.dim
+    readonly property color cFaint: Theme.faint
+    readonly property color cAccent: Theme.accent
+    readonly property color cOnAccent: Theme.accentText
+    readonly property color cGood: Theme.good
+    readonly property color cWarn: Theme.warn
     readonly property bool hidden: Chiaki.settings.streamerMode
 
     // the console's protocol version: PS5, or a PS4 by its system software
@@ -292,7 +292,7 @@ DialogView {
         implicitWidth: Math.max(110, chipText.implicitWidth + 48)
         implicitHeight: 46
         radius: 10
-        color: selected ? dialog.cAccent : (chipMouse.containsMouse ? "#271F1C" : dialog.cSurface)
+        color: selected ? dialog.cAccent : (chipMouse.containsMouse ? Theme.panel2 : dialog.cSurface)
         border.width: activeFocus ? 2 : 1
         border.color: activeFocus ? dialog.cText : (selected ? dialog.cAccent : dialog.cBorder)
         Label {
@@ -400,11 +400,10 @@ DialogView {
                                     Label {
                                         anchors.centerIn: parent
                                         text: stepMark.done ? "✓" : (index + 1)
-                                        color: stepMark.done || stepMark.current ? "#1A110D" : dialog.cFaint
+                                        color: stepMark.done || stepMark.current ? Theme.accentText : dialog.cFaint
                                         font.pixelSize: 15
-                                        font.family: "Segoe UI"
-                                        font.weight: Font.Black
-                                        font.italic: !stepMark.done
+                                        font.family: Theme.body
+                                        font.weight: Font.Bold
                                     }
                                 }
                                 Label {
@@ -435,15 +434,15 @@ DialogView {
                             text: [qsTr("Which console?"), qsTr("Your PlayStation account"), qsTr("Pair with the console"),
                                    dialog.regState === "done" ? qsTr("Console registered") : qsTr("Ready to register")][dialog.step]
                             color: dialog.cText
-                            font.family: "Segoe UI"
-                            font.weight: Font.Black
-                            font.italic: true
-                            font.pixelSize: 30
+                            font.family: Theme.display
+                            font.pixelSize: 28
+                            font.weight: Font.Bold
+                            font.letterSpacing: -0.4
                             wrapMode: Text.Wrap
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: [qsTr("Robz Play found this console on your network. Check that the details are right."),
+                            text: [qsTr("Kadence found this console on your network. Check that the details are right."),
                                    qsTr("Find the account you use on the console. You do this only once."),
                                    qsTr("Show a code on the console and type it in here."),
                                    dialog.regState === "done"
@@ -523,8 +522,8 @@ DialogView {
                                 Layout.maximumWidth: 560
                                 implicitHeight: readyRow.implicitHeight + 32
                                 radius: 12
-                                color: "#1F2A1D"
-                                border.color: "#3F5A38"
+                                color: Theme.dark ? "#14201A" : "#E7F6EC"
+                                border.color: "#3E7A4A"
                                 RowLayout {
                                     id: readyRow
                                     anchors.fill: parent
@@ -586,7 +585,7 @@ DialogView {
                                     Layout.fillWidth: true
                                     Layout.topMargin: -4
                                     text: dialog.accountWay === 0
-                                          ? qsTr("Recommended: it always works. You sign in on Sony's own page; Robz Play never sees your password.")
+                                          ? qsTr("Recommended: it always works. You sign in on Sony's own page; Kadence never sees your password.")
                                           : qsTr("No sign-in, but it asks a free outside service that sometimes answers only after a few tries.")
                                     color: dialog.cFaint
                                     font.pixelSize: 13
@@ -661,7 +660,7 @@ DialogView {
                                     }
                                     Label {
                                         Layout.fillWidth: true
-                                        text: qsTr("This lookup is not Sony's. It sometimes does not answer at first: Robz Play tries %1 times, and another go a few minutes later often works.").arg(dialog.lookupTries)
+                                        text: qsTr("This lookup is not Sony's. It sometimes does not answer at first: Kadence tries %1 times, and another go a few minutes later often works.").arg(dialog.lookupTries)
                                         color: dialog.cFaint
                                         font.pixelSize: 13
                                         wrapMode: Text.Wrap
@@ -716,9 +715,11 @@ DialogView {
                             }
                             C.TextField {
                                 id: pin
-                                Layout.preferredWidth: 300
-                                font.pixelSize: 26
-                                font.letterSpacing: 4
+                                Layout.preferredWidth: 340
+                                Layout.preferredHeight: 56
+                                font.family: Theme.mono
+                                font.pixelSize: 24
+                                font.letterSpacing: 6
                                 horizontalAlignment: TextInput.AlignHCenter
                                 validator: RegularExpressionValidator { regularExpression: /[0-9]{8}/ }
                                 echoMode: dialog.hidden ? TextInput.Password : TextInput.Normal
@@ -833,8 +834,8 @@ DialogView {
                                 Layout.maximumWidth: 560
                                 implicitHeight: reasonColumn.implicitHeight + 32
                                 radius: 12
-                                color: "#2A1E16"
-                                border.color: "#5C4426"
+                                color: Theme.dark ? "#241C14" : "#FBF3E2"
+                                border.color: "#8A6D2F"
                                 ColumnLayout {
                                     id: reasonColumn
                                     anchors.fill: parent
@@ -844,7 +845,7 @@ DialogView {
                                         Layout.fillWidth: true
                                         text: dialog.regReason === "account" ? qsTr("The console did not accept this account")
                                                                             : qsTr("The console did not accept the code")
-                                        color: "#E8C58E"
+                                        color: Theme.warn
                                         font.pixelSize: 16
                                         font.bold: true
                                         wrapMode: Text.Wrap
@@ -958,10 +959,10 @@ DialogView {
                             text: [qsTr("Connecting to your console"), qsTr("Why the account?"), qsTr("What is this code?"),
                                    qsTr("What happens now?")][dialog.step]
                             color: dialog.cText
-                            font.family: "Segoe UI"
-                            font.weight: Font.Black
-                            font.italic: true
-                            font.pixelSize: 24
+                            font.family: Theme.display
+                            font.pixelSize: 22
+                            font.weight: Font.Bold
+                            font.letterSpacing: -0.3
                             wrapMode: Text.Wrap
                         }
 
@@ -972,11 +973,11 @@ DialogView {
                             spacing: 20
                             InfoBlock {
                                 heading: qsTr("What it does")
-                                body: qsTr("Robz Play brings the console's picture to this PC over Remote Play, the same connection Sony's own app uses. This step says which console that is.")
+                                body: qsTr("Kadence brings the console's picture to this PC over Remote Play, the same connection Sony's own app uses. This step says which console that is.")
                             }
                             InfoBlock {
                                 heading: qsTr("Why it is needed")
-                                body: qsTr("The address was found on your home network, so there is usually nothing to type. The console type decides how Robz Play talks to it; PS5 is already chosen.")
+                                body: qsTr("The address was found on your home network, so there is usually nothing to type. The console type decides how Kadence talks to it; PS5 is already chosen.")
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -1007,11 +1008,11 @@ DialogView {
                             spacing: 20
                             InfoBlock {
                                 heading: qsTr("What it does")
-                                body: qsTr("Remote Play lets a device in only on behalf of a PlayStation account that is on the console. Robz Play needs that account's ID: a code that names the account, not your password.")
+                                body: qsTr("Remote Play lets a device in only on behalf of a PlayStation account that is on the console. Kadence needs that account's ID: a code that names the account, not your password.")
                             }
                             InfoBlock {
                                 heading: qsTr("Why it is needed")
-                                body: qsTr("There are two ways to find it. <b>Signing in in the browser</b> always works: it happens on Sony's own page, and Robz Play never sees your password. <b>Finding by online ID</b> needs no sign-in, but asks a free outside service instead. The account ID is kept on this PC, so you do this only once.")
+                                body: qsTr("There are two ways to find it. <b>Signing in in the browser</b> always works: it happens on Sony's own page, and Kadence never sees your password. <b>Finding by online ID</b> needs no sign-in, but asks a free outside service instead. The account ID is kept on this PC, so you do this only once.")
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -1037,7 +1038,7 @@ DialogView {
                                 spacing: 10
                                 InfoBlock { heading: qsTr("Good to know"); body: "" }
                                 Bullet { text: qsTr("Use the same account you play with on the console.") }
-                                Bullet { text: qsTr("Already set up Robz Play or chiaki-ng before? The account is remembered and this step is done.") }
+                                Bullet { text: qsTr("Already set up Kadence or chiaki-ng before? The account is remembered and this step is done.") }
                             }
                         }
 
@@ -1072,7 +1073,7 @@ DialogView {
                             spacing: 20
                             InfoBlock {
                                 heading: qsTr("What it does")
-                                body: qsTr("Robz Play sends the code to the console, which answers with a key for this PC. The key is saved: from now on the console's card on the home screen has a <b>Play</b> button.")
+                                body: qsTr("Kadence sends the code to the console, which answers with a key for this PC. The key is saved: from now on the console's card on the home screen has a <b>Play</b> button.")
                             }
                             ColumnLayout {
                                 visible: dialog.regState !== "failed"
@@ -1080,7 +1081,7 @@ DialogView {
                                 spacing: 10
                                 InfoBlock { heading: qsTr("For later"); body: "" }
                                 Bullet { text: qsTr("When you press <b>Play</b> and the PS5 asks who plays, choose the <b>second profile</b>. With a controller connected to this PC, your main profile works too.") }
-                                Bullet { text: qsTr("To wake the console from rest mode with Robz Play, switch on both options in:") }
+                                Bullet { text: qsTr("To wake the console from rest mode with Kadence, switch on both options in:") }
                                 MenuPath {
                                     Layout.fillWidth: true
                                     Layout.leftMargin: 16

@@ -54,6 +54,10 @@ namespace
 
 const char *const FIELDS_BLOB = "robzfg_fields";
 
+// How far a generated pixel is pulled towards the previous generated frame where the two
+// real frames agree (flicker damping, A5). Light enough to keep detail and motion.
+constexpr float FLICKER_DAMP = 0.4f;
+
 std::once_flag gpu_instance_once;
 
 void ensureGpuInstance()
@@ -298,6 +302,10 @@ struct RifeInterpolator::Impl
 #ifdef __APPLE__
 	std::unique_ptr<MetalRifeBackend> metal;
 	bool use_metal = false;
+	// Why the Metal backend was not used, if it was tried and failed: the Vulkan path is
+	// roughly twice as slow, so a silent fall back to it shows up only as a frame rate that
+	// no longer fits (see the "Frame generation ready" log line).
+	std::string metal_error;
 #endif
 
 	ncnn::VulkanDevice *vkdev = nullptr;
@@ -312,6 +320,8 @@ struct RifeInterpolator::Impl
 	int divisor = 2;
 	bool protect_static = true;
 	bool sharp_sampling = true;
+	// Flicker damping (A5), see robzfg_synthesize.comp.
+	bool damp_flicker = true;
 	size_t tensor_elemsize = 4u;
 
 	// current stream format
@@ -342,6 +352,10 @@ struct RifeInterpolator::Impl
 	float timestep_value = -1.f;
 	ncnn::VkMat out_y_gpu;
 	ncnn::VkMat out_uv_gpu;
+	// The output of the previous generated frame, kept for flicker damping (A5).
+	ncnn::VkMat damp_prev_y_gpu;
+	ncnn::VkMat damp_prev_uv_gpu;
+	bool damp_prev_valid = false;
 	bool pending_direct = false;
 
 	std::vector<uint32_t> out_y;
@@ -374,6 +388,9 @@ struct RifeInterpolator::Impl
 		timestep_value = -1.f;
 		out_y_gpu.release();
 		out_uv_gpu.release();
+		damp_prev_y_gpu.release();
+		damp_prev_uv_gpu.release();
+		damp_prev_valid = false;
 		dropFields();
 	}
 
@@ -488,6 +505,7 @@ bool RifeInterpolator::init(const Config &config, std::string *error)
 			d->inited = true;
 			return true;
 		}
+		d->metal_error = metal_error;
 		if(error)
 			*error = metal_error;
 	}
@@ -582,6 +600,7 @@ bool RifeInterpolator::init(const Config &config, std::string *error)
 	d->divisor = config.flow_divisor;
 	d->protect_static = config.protect_static;
 	d->sharp_sampling = config.sharp_sampling;
+	d->damp_flicker = config.damp_flicker;
 
 	d->blob_allocator = d->vkdev->acquire_blob_allocator();
 	d->staging_allocator = d->vkdev->acquire_staging_allocator();
@@ -610,6 +629,15 @@ bool RifeInterpolator::initialized() const
 std::string RifeInterpolator::gpuName() const
 {
 	return d->gpu_name;
+}
+
+std::string RifeInterpolator::backendNote() const
+{
+#ifdef __APPLE__
+	return d->use_metal ? std::string() : d->metal_error;
+#else
+	return std::string();
+#endif
 }
 
 void RifeInterpolator::reset()
@@ -676,6 +704,30 @@ bool RifeInterpolator::protectStatic() const
 		return d->metal->protectStatic();
 #endif
 	return d->protect_static;
+}
+
+void RifeInterpolator::setDampFlicker(bool damp)
+{
+#ifdef __APPLE__
+	if(d->use_metal)
+	{
+		if(d->metal)
+			d->metal->setDampFlicker(damp);
+		return;
+	}
+#endif
+	d->damp_flicker = damp;
+	if(!damp)
+		d->damp_prev_valid = false;
+}
+
+bool RifeInterpolator::dampFlicker() const
+{
+#ifdef __APPLE__
+	if(d->use_metal && d->metal)
+		return d->metal->dampFlicker();
+#endif
+	return d->damp_flicker;
 }
 
 bool RifeInterpolator::ready() const
@@ -890,13 +942,23 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		d->out_y_gpu.create(y_words, (size_t)4u, 1, d->blob_allocator);
 	if(d->out_uv_gpu.empty() || d->out_uv_gpu.dims != 1 || d->out_uv_gpu.w != uv_words || d->out_uv_gpu.elemsize != 4u)
 		d->out_uv_gpu.create(uv_words, (size_t)4u, 1, d->blob_allocator);
-	if(d->out_y_gpu.empty() || d->out_uv_gpu.empty())
+	if(d->damp_prev_y_gpu.empty() || d->damp_prev_y_gpu.dims != 1 || d->damp_prev_y_gpu.w != y_words || d->damp_prev_y_gpu.elemsize != 4u)
+	{
+		d->damp_prev_y_gpu.create(y_words, (size_t)4u, 1, d->blob_allocator);
+		d->damp_prev_valid = false;
+	}
+	if(d->damp_prev_uv_gpu.empty() || d->damp_prev_uv_gpu.dims != 1 || d->damp_prev_uv_gpu.w != uv_words || d->damp_prev_uv_gpu.elemsize != 4u)
+	{
+		d->damp_prev_uv_gpu.create(uv_words, (size_t)4u, 1, d->blob_allocator);
+		d->damp_prev_valid = false;
+	}
+	if(d->out_y_gpu.empty() || d->out_uv_gpu.empty() || d->damp_prev_y_gpu.empty() || d->damp_prev_uv_gpu.empty())
 	{
 		setError(error, "GPU allocation failed");
 		return false;
 	}
 	{
-		std::vector<ncnn::VkMat> bindings(7);
+		std::vector<ncnn::VkMat> bindings(9);
 		bindings[0] = fields;
 		bindings[1] = d->prev.y;
 		bindings[2] = d->prev.uv;
@@ -904,8 +966,10 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		bindings[4] = d->cur.uv;
 		bindings[5] = d->out_y_gpu;
 		bindings[6] = d->out_uv_gpu;
+		bindings[7] = d->damp_prev_y_gpu;
+		bindings[8] = d->damp_prev_uv_gpu;
 
-		std::vector<ncnn::vk_constant_type> constants(12);
+		std::vector<ncnn::vk_constant_type> constants(13);
 		constants[0].i = d->w;
 		constants[1].i = d->h;
 		constants[2].i = d->nw;
@@ -918,8 +982,18 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		constants[9].f = d->fields_time;
 		constants[10].i = d->sharp_sampling ? 1 : 0;
 		constants[11].i = d->sample_bytes == 2 ? 1 : 0;
+		// Flicker damping (A5) needs a previous generated frame to blend towards.
+		constants[12].f = (d->damp_flicker && d->damp_prev_valid) ? FLICKER_DAMP : 0.f;
 
 		cmd.record_pipeline(d->synthesize, bindings, constants, dispatchShape(d->w / 4, d->h));
+		// Keep this frame as the reference for the damping of the next one (A5). A copy on
+		// the GPU is cheaper than keeping two output pairs and swapping them, and the
+		// previous output is only ever read, never written.
+		if(d->damp_flicker)
+		{
+			cmd.record_clone(d->out_y_gpu, d->damp_prev_y_gpu, d->opt);
+			cmd.record_clone(d->out_uv_gpu, d->damp_prev_uv_gpu, d->opt);
+		}
 	}
 
 	const bool direct_readback = d->out_y_gpu.allocator && d->out_y_gpu.allocator->mappable && d->out_y_gpu.allocator->cached
@@ -974,6 +1048,10 @@ bool RifeInterpolator::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 	else
 		for(int row = 0; row < d->h / 2; row++)
 			memcpy(out.uv + (size_t)row * out.uv_stride, src_uv + (size_t)row * row_bytes, row_bytes);
+
+	// The frame just built becomes the reference for the damping of the next one (A5).
+	if(d->damp_flicker)
+		d->damp_prev_valid = true;
 
 	if(timing)
 	{

@@ -50,6 +50,12 @@ const double MAX_LATE_ALLOWANCE_SLOTS = 1.25;
 // A generated picture expected to be ready this long after it is due is still shown.
 const double GRACE_US = 3000.0;
 
+// Dip smoothing (see OutputTimeline::setDipSmoothing): this many pictures a slot late within
+// this time switch it on, and it goes off again this long after the last one.
+const size_t DIP_TRIGGER = 2;
+const uint64_t DIP_WINDOW_US = 1000000;
+const uint64_t DIP_HOLD_US = 3000000;
+
 } // namespace
 
 void StreamClock::reset(double new_period_us)
@@ -132,6 +138,18 @@ void OutputTimeline::reset(double stream_period_us, unsigned int target_fps, int
 	latency_us = 0.0;
 	fast_slew_left = 0;
 	picture_late_us = 0.0;
+	dip_mode = false;
+	dips.clear();
+}
+
+void OutputTimeline::setDipSmoothing(bool on)
+{
+	smooth_dips = on;
+	if(on)
+		return;
+	// what was noticed belongs to a mode that is over now
+	dip_mode = false;
+	dips.clear();
 }
 
 void OutputTimeline::noteSpacing(int spacing_now)
@@ -209,7 +227,30 @@ OutputTimeline::Plan OutputTimeline::plan(uint64_t now_us, const Costs &costs, b
 	const double period = clock.period();
 	const double ready = std::min(readyLimitUs(), std::max(MIN_READY_ALLOWANCE_US, costs.ready_delay_us * 1.15 + 1000.0));
 	const double late = std::min(MAX_LATE_ALLOWANCE_SLOTS * period, std::max(MIN_LATE_ALLOWANCE_US, picture_late_us + 1000.0));
-	const double wanted = period * ((double)nominal_slots - 1.0 / per_slot) + ready + late;
+
+	// Dips (see setDipSmoothing): a hole is a picture one slot further from the one before
+	// than the game's pictures usually are. Two of them close together, and the delay grows
+	// by a slot for as long as the game goes on dipping.
+	if(smooth_dips)
+	{
+		if(counted && may_generate && result.spacing == nominal_slots + 1)
+			dips.push_back(now_us);
+		while(!dips.empty() && now_us - dips.front() > DIP_HOLD_US)
+			dips.erase(dips.begin());
+		size_t recent = 0;
+		for(uint64_t dip_us : dips)
+			if(now_us - dip_us <= DIP_WINDOW_US)
+				recent++;
+		const bool was_dipping = dip_mode;
+		dip_mode = !dips.empty() && (dip_mode || recent >= DIP_TRIGGER);
+		if(dip_mode && !was_dipping)
+			fast_slew_left = std::max(fast_slew_left, LATENCY_FAST_PICTURES);
+	}
+	else
+		dip_mode = false;
+	result.dipping = dip_mode;
+
+	const double wanted = period * ((double)nominal_slots - 1.0 / per_slot) + ready + late + (dip_mode ? period : 0.0);
 	if(!latency_valid)
 	{
 		latency_us = wanted;
@@ -246,11 +287,13 @@ OutputTimeline::Plan OutputTimeline::plan(uint64_t now_us, const Costs &costs, b
 		result.generated.push_back(generated);
 		ready_at += rest;
 	}
-	if(result.held > 0)
+	if(result.held > 0 && !dip_mode)
 	{
 		// The pictures left out were the first ones of the pair. What remains keeps its
 		// slots but shares the way from the previous picture to this one evenly: after
 		// the pause the motion goes on in equal steps instead of one large and one small.
+		// (While dips are smoothed, a picture that is made keeps the position of its
+		// slot: the motion then goes on at one speed, see setDipSmoothing.)
 		const size_t kept = result.generated.size();
 		for(size_t j = 0; j < kept; j++)
 			result.generated[j].t = (float)(j + 1) / (float)(kept + 1);

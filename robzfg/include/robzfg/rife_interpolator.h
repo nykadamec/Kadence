@@ -62,6 +62,10 @@ public:
 		// Fetch source pixels with a bicubic kernel, which keeps generated frames as crisp
 		// as the real ones; off falls back to bilinear filtering (softer, marginally cheaper).
 		bool sharp_sampling = true;
+		// Damp the flicker of fine patterns (vegetation, thin texture) in generated frames:
+		// where the two real frames agree, a generated pixel is pulled a little towards the
+		// previous generated frame. Moving content is left alone.
+		bool damp_flicker = true;
 	};
 
 	RifeInterpolator();
@@ -74,6 +78,9 @@ public:
 	bool init(const Config &config, std::string *error = nullptr);
 	bool initialized() const;
 	std::string gpuName() const;
+	// Empty when the fastest backend is in use; otherwise why it was not (macOS: the Metal
+	// backend failed and the slower Vulkan one took over).
+	std::string backendNote() const;
 
 	// Makes `frame` the current frame. Width must be a multiple of 4 and height a multiple of 2.
 	// A change of size or colour description drops the history.
@@ -104,6 +111,11 @@ public:
 	// synthesized frame; the model does not need to be reloaded.
 	void setProtectStatic(bool protect);
 	bool protectStatic() const;
+
+	// Flicker damping (see Config::damp_flicker). Takes effect on the next synthesized
+	// frame; the model does not need to be reloaded.
+	void setDampFlicker(bool damp);
+	bool dampFlicker() const;
 
 private:
 	struct Impl;

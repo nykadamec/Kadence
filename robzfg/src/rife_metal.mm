@@ -78,6 +78,10 @@ void setError(std::string *error, const std::string &message)
 		*error = message;
 }
 
+// How far a generated pixel is pulled towards the previous generated frame where the two
+// real frames agree (flicker damping, A5). Light enough to keep detail and motion.
+constexpr float FLICKER_DAMP = 0.4f;
+
 int paddingForModel(const std::string &model_dir)
 {
 	if(model_dir.find("rife-v4.25-lite") != std::string::npos || model_dir.find("rife_v4_25_lite") != std::string::npos)
@@ -565,6 +569,7 @@ struct SynthesizeParams
     float field_t;
     int bicubic;
     int wide; // 0: 8-bit NV12, 1: 10-bit P010 in 16-bit words
+    float damp; // flicker damping (A5): 0 off, otherwise the blend towards the previous output
 };
 
 kernel void fill_timestep(
@@ -914,6 +919,8 @@ kernel void robzfg_synthesize(
     device const uchar *uv1_data [[buffer(4)]],
     device uint *oy_data [[buffer(5)]],
     device uint *ouv_data [[buffer(6)]],
+    device const uchar *prev_y_data [[buffer(8)]],
+    device const uchar *prev_uv_data [[buffer(9)]],
     constant SynthesizeParams &p [[buffer(7)]],
     uint2 gid [[thread_position_in_grid]])
 {
@@ -932,6 +939,9 @@ kernel void robzfg_synthesize(
     uint y0_w1 = 0u;
     uint y1_w0 = 0u;
     uint y1_w1 = 0u;
+    uint py_word = 0u;
+    uint py_w0 = 0u;
+    uint py_w1 = 0u;
     if (p.wide != 0)
     {
         // One 32-bit word holds two P010 samples; four pixels need two words per row.
@@ -942,6 +952,14 @@ kernel void robzfg_synthesize(
         y0_w1 = y0_words[first + 1];
         y1_w0 = y1_words[first];
         y1_w1 = y1_words[first + 1];
+        // The previous frame is only read when flicker damping is on: with it off this
+        // save of one memory read per output word matters to a bandwidth-bound kernel.
+        if (p.damp > 0.0f)
+        {
+            device const uint *py_words = reinterpret_cast<device const uint *>(prev_y_data);
+            py_w0 = py_words[first];
+            py_w1 = py_words[first + 1];
+        }
     }
     else
     {
@@ -949,6 +967,11 @@ kernel void robzfg_synthesize(
         device const uint *y1_words = reinterpret_cast<device const uint *>(y1_data);
         y0_word = y0_words[gy * words_per_row + gx];
         y1_word = y1_words[gy * words_per_row + gx];
+        if (p.damp > 0.0f)
+        {
+            device const uint *py_words = reinterpret_cast<device const uint *>(prev_y_data);
+            py_word = py_words[gy * words_per_row + gx];
+        }
     }
 
     float2 c_f0_0 = float2(0.0f);
@@ -987,6 +1010,23 @@ kernel void robzfg_synthesize(
         float still = mix(a0, b0, p.t);
         float sw = static_weight(y0_data, y1_data, p, pos, f0, f1, a0, b0);
         luma[i] = mix(v, still, sw);
+        // Flicker damping (A5): see robzfg_synthesize.comp - where the two real frames agree,
+        // a generated pixel is pulled a little towards the previous generated one.
+        if (p.damp > 0.0f)
+        {
+            float pv;
+            if (p.wide != 0)
+            {
+                uint wa = (i < 2) ? py_w0 : py_w1;
+                pv = float((wa >> uint((i & 1) * 16)) & 0xFFFFu) * (1.0f / 256.0f);
+            }
+            else
+            {
+                pv = float((py_word >> uint(i * 8)) & 0xFFu);
+            }
+            float agreement = 1.0f - clamp((abs(a0 - b0) - STATIC_LEVEL) / STATIC_LEVEL_RANGE, 0.0f, 1.0f);
+            luma[i] = mix(luma[i], pv, p.damp * agreement);
+        }
         if (i == 0)
         {
             c_f0_0 = f0;
@@ -1025,6 +1065,9 @@ kernel void robzfg_synthesize(
         uint uv0_w1 = 0u;
         uint uv1_w0 = 0u;
         uint uv1_w1 = 0u;
+        uint puv_word = 0u;
+        uint puv_w0 = 0u;
+        uint puv_w1 = 0u;
         if (p.wide != 0)
         {
             device const uint *uv0_words = reinterpret_cast<device const uint *>(uv0_data);
@@ -1034,6 +1077,12 @@ kernel void robzfg_synthesize(
             uv0_w1 = uv0_words[first + 1];
             uv1_w0 = uv1_words[first];
             uv1_w1 = uv1_words[first + 1];
+            if (p.damp > 0.0f)
+            {
+                device const uint *puv_words = reinterpret_cast<device const uint *>(prev_uv_data);
+                puv_w0 = puv_words[first];
+                puv_w1 = puv_words[first + 1];
+            }
         }
         else
         {
@@ -1041,6 +1090,11 @@ kernel void robzfg_synthesize(
             device const uint *uv1_words = reinterpret_cast<device const uint *>(uv1_data);
             uv0_word = uv0_words[cy * words_per_row + gx];
             uv1_word = uv1_words[cy * words_per_row + gx];
+            if (p.damp > 0.0f)
+            {
+                device const uint *puv_words = reinterpret_cast<device const uint *>(prev_uv_data);
+                puv_word = puv_words[cy * words_per_row + gx];
+            }
         }
         float2 chroma[2];
         for (int j = 0; j < 2; j++)
@@ -1069,6 +1123,23 @@ kernel void robzfg_synthesize(
             }
             float2 still = mix(uv0_s, uv1_s, p.t);
             chroma[j] = mix(uv, still, sw);
+            // The same flicker damping as for luma (A5).
+            if (p.damp > 0.0f)
+            {
+                float2 pv;
+                if (p.wide != 0)
+                {
+                    uint w = (j == 0) ? puv_w0 : puv_w1;
+                    pv = float2(float(w & 0xFFFFu), float(w >> 16u)) * (1.0f / 256.0f);
+                }
+                else
+                {
+                    uint shift = uint(j * 16);
+                    pv = float2(float((puv_word >> shift) & 0xFFu), float((puv_word >> (shift + 8u)) & 0xFFu));
+                }
+                float agreement = 1.0f - clamp((max(abs(uv0_s.x - uv1_s.x), abs(uv0_s.y - uv1_s.y)) - STATIC_LEVEL) / STATIC_LEVEL_RANGE, 0.0f, 1.0f);
+                chroma[j] = mix(chroma[j], pv, p.damp * agreement);
+            }
         }
         if (p.wide != 0)
         {
@@ -1131,6 +1202,7 @@ struct SynthesizeParams
 	float field_t;
 	int32_t bicubic;
 	int32_t wide;
+	float damp; // flicker damping (A5): 0 off, otherwise the blend towards the previous output
 };
 
 struct MetalGpuFrame
@@ -2053,6 +2125,9 @@ struct MetalRifeBackend::Impl
 	int divisor = 2;
 	bool protect_static = true;
 	bool sharp_sampling = true;
+	// Flicker damping (A5): blend generated pixels a little towards the previous generated
+	// frame where the two real frames agree; see the shader.
+	bool damp_flicker = true;
 
 	int w = 0;
 	int h = 0;
@@ -2078,6 +2153,10 @@ struct MetalRifeBackend::Impl
 
 	id<MTLBuffer> out_y_buf = nil;
 	id<MTLBuffer> out_uv_buf = nil;
+	// The output of the previous generated frame, kept for flicker damping (A5).
+	id<MTLBuffer> damp_prev_y_buf = nil;
+	id<MTLBuffer> damp_prev_uv_buf = nil;
+	bool damp_prev_valid = false;
 
 	~Impl()
 	{
@@ -2111,6 +2190,9 @@ struct MetalRifeBackend::Impl
 		fields_data = nil;
 		out_y_buf = nil;
 		out_uv_buf = nil;
+		damp_prev_y_buf = nil;
+		damp_prev_uv_buf = nil;
+		damp_prev_valid = false;
 		dropFields();
 	}
 
@@ -2171,7 +2253,17 @@ struct MetalRifeBackend::Impl
 			out_y_buf = [device newBufferWithLength:y_bytes options:MTLResourceStorageModeShared];
 		if(!out_uv_buf || out_uv_buf.length != uv_bytes)
 			out_uv_buf = [device newBufferWithLength:uv_bytes options:MTLResourceStorageModeShared];
-		if(!out_y_buf || !out_uv_buf)
+		if(!damp_prev_y_buf || damp_prev_y_buf.length != y_bytes)
+		{
+			damp_prev_y_buf = [device newBufferWithLength:y_bytes options:MTLResourceStorageModeShared];
+			damp_prev_valid = false;
+		}
+		if(!damp_prev_uv_buf || damp_prev_uv_buf.length != uv_bytes)
+		{
+			damp_prev_uv_buf = [device newBufferWithLength:uv_bytes options:MTLResourceStorageModeShared];
+			damp_prev_valid = false;
+		}
+		if(!out_y_buf || !out_uv_buf || !damp_prev_y_buf || !damp_prev_uv_buf)
 		{
 			setError(error, "Metal output buffer allocation failed");
 			return false;
@@ -2396,6 +2488,7 @@ bool MetalRifeBackend::init(const RifeInterpolator::Config &config, std::string 
 		d->divisor = config.flow_divisor;
 		d->protect_static = config.protect_static;
 		d->sharp_sampling = config.sharp_sampling;
+		d->damp_flicker = config.damp_flicker;
 		d->inited = true;
 		return true;
 	}
@@ -2449,6 +2542,18 @@ void MetalRifeBackend::setProtectStatic(bool protect)
 bool MetalRifeBackend::protectStatic() const
 {
 	return d->protect_static;
+}
+
+void MetalRifeBackend::setDampFlicker(bool damp)
+{
+	d->damp_flicker = damp;
+	if(!damp)
+		d->damp_prev_valid = false;
+}
+
+bool MetalRifeBackend::dampFlicker() const
+{
+	return d->damp_flicker;
 }
 
 bool MetalRifeBackend::ready() const
@@ -2648,6 +2753,8 @@ bool MetalRifeBackend::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 			sp.field_t = d->fields_time;
 			sp.bicubic = d->sharp_sampling ? 1 : 0;
 			sp.wide = d->sample_bytes == 2 ? 1 : 0;
+			// Flicker damping (A5) needs a previous generated frame to blend towards.
+			sp.damp = (d->damp_flicker && d->damp_prev_valid) ? FLICKER_DAMP : 0.f;
 
 			[enc setComputePipelineState:d->pso_synthesize];
 			[enc setBuffer:d->fields_buf offset:0 atIndex:0];
@@ -2657,14 +2764,18 @@ bool MetalRifeBackend::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 			[enc setBuffer:d->cur.uv_buf offset:0 atIndex:4];
 			[enc setBuffer:d->out_y_buf offset:0 atIndex:5];
 			[enc setBuffer:d->out_uv_buf offset:0 atIndex:6];
+			[enc setBuffer:d->damp_prev_y_buf offset:0 atIndex:8];
+			[enc setBuffer:d->damp_prev_uv_buf offset:0 atIndex:9];
 			[enc setBytes:&sp length:sizeof(sp) atIndex:7];
 			[enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(d->w / 4), static_cast<NSUInteger>(d->h), 1)
 				threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
 			[enc endEncoding];
 		}
 
+		const auto encode_end = std::chrono::steady_clock::now();
 		[live_cmd commit];
 		[live_cmd waitUntilCompleted];
+		const auto gpu_end = std::chrono::steady_clock::now();
 		if(live_cmd.status != MTLCommandBufferStatusCompleted || live_cmd.error)
 		{
 			d->releaseFrames();
@@ -2675,8 +2786,25 @@ bool MetalRifeBackend::interpolate(float t, const Nv12Mut &out, InterpolateTimin
 		copyPlane(out.y, static_cast<const uint8_t *>(d->out_y_buf.contents), out.y_stride, d->w * d->sample_bytes, d->w * d->sample_bytes, d->h);
 		copyPlane(out.uv, static_cast<const uint8_t *>(d->out_uv_buf.contents), out.uv_stride, d->w * d->sample_bytes, d->w * d->sample_bytes, d->h / 2);
 
+		// The frame just built becomes the reference for the damping of the next one (A5).
+		if(d->damp_flicker)
+		{
+			std::swap(d->out_y_buf, d->damp_prev_y_buf);
+			std::swap(d->out_uv_buf, d->damp_prev_uv_buf);
+			d->damp_prev_valid = true;
+		}
+
 		if(timing)
-			timing->total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		{
+			const auto end = std::chrono::steady_clock::now();
+			timing->total_ms = std::chrono::duration<double, std::milli>(end - start).count();
+			// The same split the Vulkan path reports: how much is spent building the work,
+			// how much the GPU takes, and how much the copy back. Waiting time is the sign of
+			// another pass ahead of this one (the picture, tone mapping, the compositor).
+			timing->prepare_ms = std::chrono::duration<double, std::milli>(encode_end - start).count();
+			timing->gpu_ms = std::chrono::duration<double, std::milli>(gpu_end - encode_end).count();
+			timing->copy_ms = std::chrono::duration<double, std::milli>(end - gpu_end).count();
+		}
 		return true;
 	}
 }

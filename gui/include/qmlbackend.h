@@ -17,6 +17,7 @@
 #include <QFutureWatcher>
 #include <QFuture>
 #include <QAtomicInteger>
+#include <atomic>
 #ifdef CHIAKI_HAVE_WEBENGINE
 #include <QQuickWebEngineProfile>
 #include <QWebEngineUrlRequestInterceptor>
@@ -86,6 +87,7 @@ class QmlBackend : public QObject
     Q_PROPERTY(FrameGenStage* frameGen READ qmlFrameGen CONSTANT)
     Q_PROPERTY(UpdateChecker* updater READ qmlUpdater CONSTANT)
     Q_PROPERTY(QString uiPreview READ uiPreview CONSTANT)
+    Q_PROPERTY(QString uiTheme READ uiTheme CONSTANT)
     Q_PROPERTY(QList<QmlController*> controllers READ qmlControllers NOTIFY controllersChanged)
     Q_PROPERTY(bool discoveryEnabled READ discoveryEnabled WRITE setDiscoveryEnabled NOTIFY discoveryEnabledChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
@@ -130,6 +132,8 @@ public:
     // Development aid: ROBZPLAY_UI_PREVIEW=stream-loading or stream-menu opens the stream
     // screen without a console, so its look can be checked. Empty in normal use.
     QString uiPreview() const { return qEnvironmentVariable("ROBZPLAY_UI_PREVIEW"); }
+    // Development aid: ROBZPLAY_THEME=dark|light forces the Clean Dark/Daylight mode for checks.
+    QString uiTheme() const { return qEnvironmentVariable("ROBZPLAY_THEME"); }
     QList<QmlController*> qmlControllers() const;
 
     bool discoveryEnabled() const;
@@ -208,6 +212,16 @@ public:
     Q_INVOKABLE bool checkPsnRedirectURL(const QUrl &url) const;
     Q_INVOKABLE bool handlePsnLoginRedirect(const QUrl &url);
     Q_INVOKABLE void stopAutoConnect();
+    // The RIFE models that can be chosen on this machine: every folder with a flownet.param
+    // in the app (or, while developing, in robzfg/models). Empty when none was found.
+    Q_INVOKABLE QStringList frameGenModels() const;
+    // Writes one file with everything needed to look at a problem: system, settings, the
+    // tail of the latest session log. Returns its path, or an empty string on failure.
+    Q_INVOKABLE QString saveDiagnostics();
+    // Latency test (B2): measures for five seconds how far the picture runs behind the
+    // console's own timestamps (network, jitter buffer, decoding), and adds what frame
+    // generation adds. The result is shown when it is done.
+    Q_INVOKABLE void startLatencyTest();
     Q_INVOKABLE void setConsolePin(int index, QString console_pin);
     Q_INVOKABLE QString openPsnLink();
     Q_INVOKABLE QString openPlaceboOptionsLink();
@@ -308,7 +322,13 @@ private:
     QString getExecutable();
     void teardownSession();
     // what frame generation is asked for in a stream of `stream_fps` frames per second
-    FrameGenStage::Config frameGenConfig(unsigned int stream_fps) const;
+    FrameGenStage::Config frameGenConfig(unsigned int stream_fps, int stream_width = 0, int stream_height = 0) const;
+#ifdef Q_OS_MACOS
+    // Robz Play: the AWDL guard asks for administrator rights only when sudo itself refuses to
+    // run the command quietly (see runAwdlQuiet); the prompt is the fallback, not the rule.
+    void runAwdlQuiet(bool suppress);
+    void runAwdlPrompt(bool suppress);
+#endif
 
     Settings *settings = {};
     QmlSettings *settings_qml = {};
@@ -365,6 +385,19 @@ private:
     // the stream did not open (see the SessionQuit handler)
     int connect_retry_left = 0;
     bool session_ever_connected = false;
+    // Stream auto-recovery (see SessionQuit): the user ended it, and how many attempts are
+    // left for a stream that drops on its own.
+    bool session_stop_requested = false;
+    int auto_reconnect_left = 0;
+    // Latency test (B2): the smallest offset seen between a frame's timestamp and the moment
+    // it arrived, and the samples of the current test.
+    void noteStreamLatency(qint64 now_us, double pts, FrameGenStage *framegen);
+    std::atomic<qint64> latency_anchor_us{-1};
+    std::atomic<qint64> latency_test_until_us{0};
+    std::atomic<qint64> latency_sum_us{0};
+    std::atomic<qint64> latency_worst_us{0};
+    std::atomic<qint64> latency_picture_sum_us{0};
+    std::atomic<int> latency_samples{0};
     bool resume_session = false;
     bool settings_allocd = false;
     HostMAC auto_connect_mac = {};

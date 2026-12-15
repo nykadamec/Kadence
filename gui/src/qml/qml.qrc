@@ -1,8 +1,10 @@
 <RCC>
   <qresource prefix="/">
     <file>qtquickcontrols2.conf</file>
+    <file>Theme.qml</file>
     <file>Main.qml</file>
     <file>MainView.qml</file>
+    <file>StreamDock.qml</file>
     <file>StreamView.qml</file>
     <file>TranslationOverlay.qml</file>
     <file>StreamMenuWindow.qml</file>
@@ -14,6 +16,7 @@
     <file>SteamShortcutDialog.qml</file>
     <file>SettingsDialog.qml</file>
     <file>DisplaySettingsDialog.qml</file>
+    <file>TranslationSettingsDialog.qml</file>
     <file>PlaceboSettingsDialog.qml</file>
     <file>PlaceboColorMappingDialog.qml</file>
     <file>ProfileDialog.qml</file>
@@ -32,6 +35,7 @@
     <file>controls/CheckBox.qml</file>
     <file>controls/ComboBox.qml</file>
     <file>controls/RadioButton.qml</file>
+    <file>controls/SettingRow.qml</file>
     <file>controls/Slider.qml</file>
     <file>controls/TextField.qml</file>
   </qresource>

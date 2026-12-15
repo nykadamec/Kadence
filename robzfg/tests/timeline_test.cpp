@@ -83,6 +83,8 @@ struct Scenario
 	double stall_us = 0.0;
 	// stream frame lost on the way (the decoder reports it with the next one)
 	int lost_at = 0;
+	// dip smoothing switched on (OutputTimeline::setDipSmoothing)
+	bool smooth_dips = false;
 };
 
 struct Result
@@ -123,6 +125,7 @@ Result run(const Scenario &scenario, uint64_t seed)
 	Random random(seed);
 	OutputTimeline timeline;
 	timeline.reset(NOMINAL_PERIOD, scenario.target_fps, 3);
+	timeline.setDipSmoothing(scenario.smooth_dips);
 
 	const int frames = (int)(scenario.seconds * 59.94);
 	const double base = 5000000.0; // the clocks of console and computer have nothing in common
@@ -356,6 +359,54 @@ void testDips()
 	// the delay stays that of a 30 fps game
 	CHECK(r.latency_max_us < TRUE_PERIOD + 31000.0, "%.0f us", r.latency_max_us);
 	CHECK(r.nominal_end == 2, "nominal %d", r.nominal_end);
+}
+
+void testDipSmoothing()
+{
+	// The same game as above with dip smoothing on: two dips within a second raise the delay
+	// by a slot, and every hole gets a picture in each of its slots.
+	Scenario s;
+	s.name = "the same, dips smoothed";
+	s.dip_share = 0.1;
+	s.seconds = 40.0;
+	s.smooth_dips = true;
+	const Result r = run(s, 2);
+	print(s, r);
+	// only while the delay is still growing are pictures left out
+	CHECK(r.held < r.pictures / 50, "held %d of %d", r.held, r.pictures);
+	CHECK(r.late <= r.pictures / 50, "late %d of %d", r.late, r.pictures);
+	// the delay is that of the 30 fps game plus one slot, and no more
+	CHECK(r.latency_max_us < TRUE_PERIOD + 31000.0 + TRUE_PERIOD + 1000.0, "%.0f us", r.latency_max_us);
+	CHECK(r.latency_max_us > TRUE_PERIOD + 31000.0 + 0.6 * TRUE_PERIOD, "%.0f us", r.latency_max_us);
+	// the game's pictures stay on their slots, and the generated ones sit on theirs too
+	CHECK(r.real_grid_error_p95_us < 1500.0, "%.0f us", r.real_grid_error_p95_us);
+	CHECK(r.grid_error_p95_us < 1500.0, "%.0f us", r.grid_error_p95_us);
+	CHECK(r.interval_p95_us < TRUE_PERIOD + 2500.0, "%.0f us", r.interval_p95_us);
+	CHECK(r.nominal_end == 2, "nominal %d", r.nominal_end);
+}
+
+void testUnlockedAt120()
+{
+	// A game with an unlocked frame rate (here about 45 fps) sends its pictures one or two
+	// slots apart. At 120 fps every slot in between gets its picture, so the output is an
+	// even 120 fps: at 60 fps there is no room for that, and such a game passes through.
+	// The pictures two slots apart count as dips, so with dip smoothing on the delay grows by
+	// a slot and all three pictures of such a pair are ready in time.
+	Scenario s;
+	s.name = "45 fps game, 120 fps target";
+	s.game_slots = 1;
+	s.dip_share = 0.34;
+	s.target_fps = 120;
+	s.first_us = 7000.0;
+	s.rest_us = 1500.0;
+	s.smooth_dips = true;
+	const Result r = run(s, 13);
+	print(s, r);
+	CHECK(r.immediate == 0, "immediate %d of %d", r.immediate, r.pictures);
+	CHECK(r.generated > r.pictures, "generated %d for %d", r.generated, r.pictures);
+	CHECK(r.held < r.pictures / 20, "held %d of %d", r.held, r.pictures);
+	CHECK(r.late <= r.pictures / 25, "late %d of %d", r.late, r.pictures);
+	CHECK(r.interval_p05_us > TRUE_PERIOD / 2.0 - 2500.0 && r.interval_p95_us < TRUE_PERIOD / 2.0 + 2500.0, "%.0f-%.0f us", r.interval_p05_us, r.interval_p95_us);
 }
 
 void testSlowGame()
@@ -662,6 +713,8 @@ int main(int argc, char **argv)
 		{"high detail", testHighDetail},
 		{"too heavy", testTooHeavy},
 		{"dips", testDips},
+		{"dip smoothing", testDipSmoothing},
+		{"unlocked at 120", testUnlockedAt120},
 		{"slow game", testSlowGame},
 		{"source at target", testSourceAtTarget},
 		{"target 120", testTarget120},

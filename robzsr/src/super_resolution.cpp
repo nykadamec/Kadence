@@ -29,8 +29,11 @@ inline float clampf(float v, float lo, float hi)
 	return v < lo ? lo : (v > hi ? hi : v);
 }
 
-// Sample one plane bilinearly in normalised [0,1] coordinates.
-float samplePlane(const uint8_t *plane, int stride, int w, int h, float sx, float sy, int sample_bytes)
+// Sample one plane bilinearly in normalised [0,1] coordinates. `step` is the distance
+// between two samples of the same kind (1 for luma, 2 for interleaved NV12/P010 chroma),
+// `offset` picks Cb (0) or Cr (1) inside a chroma pair.
+float samplePlane(const uint8_t *plane, int stride, int w, int h, float sx, float sy,
+	int sample_bytes, int step = 1, int offset = 0)
 {
 	const float fx = clampf(sx, 0.f, (float)(w - 1));
 	const float fy = clampf(sy, 0.f, (float)(h - 1));
@@ -38,9 +41,10 @@ float samplePlane(const uint8_t *plane, int stride, int w, int h, float sx, floa
 	const int x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
 	const float ax = fx - x0, ay = fy - y0;
 	auto read = [&](int x, int y) -> float {
+		const int sample = x * step + offset;
 		if (sample_bytes == 1)
-			return (float)plane[y * stride + x];
-		const uint16_t v = ((const uint16_t *)(plane + y * stride))[x];
+			return (float)plane[y * stride + sample];
+		const uint16_t v = ((const uint16_t *)(plane + y * stride))[sample];
 		return (float)(v >> 6); // P010: 10 bits in the upper bits of a 16-bit word
 	};
 	const float a = read(x0, y0) * (1.f - ax) + read(x1, y0) * ax;
@@ -48,17 +52,14 @@ float samplePlane(const uint8_t *plane, int stride, int w, int h, float sx, floa
 	return a * (1.f - ay) + b * ay;
 }
 
-inline float toByte(float v, int sample_bytes)
-{
-	return clampf(v, 0.f, 255.f);
-}
-
 inline void storeSample(uint8_t *dst, float v, int sample_bytes)
 {
 	if (sample_bytes == 1)
 		*dst = (uint8_t)(clampf(v, 0.f, 255.f) + 0.5f);
 	else
-		*(uint16_t *)dst = (uint16_t)(clampf(v, 0.f, 255.f) + 0.5f) << 6;
+		// P010 stores 10 bits in the high bits of a 16-bit word; clamping to 255 here would
+		// crush the whole HDR range and shift chroma towards green.
+		*(uint16_t *)dst = (uint16_t)(clampf(v, 0.f, 1023.f) + 0.5f) << 6;
 }
 } // namespace
 
@@ -146,6 +147,9 @@ bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &
 	if (out.width > in.width * d->network_scale || out.height > in.height * d->network_scale)
 		return fail("requested output is larger than the network scale allows");
 
+	const float range = in.sample_bytes == 1 ? 255.f : 1023.f;
+	const float half = range * 0.5f;
+
 	// The network does a fixed x4 upscale. Feed it a correspondingly smaller image so its
 	// output has the requested size; that also keeps the convolution cost bounded.
 	const int nw = std::max(1, (out.width + d->network_scale - 1) / d->network_scale);
@@ -158,15 +162,15 @@ bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &
 		{
 			const float sx = ((float)x + 0.5f) * in.width / nw - 0.5f;
 			const float yy = samplePlane(in.y, in.y_stride, in.width, in.height, sx, sy, in.sample_bytes);
+			// NV12/P010 chroma is interleaved (Cb,Cr,Cb,Cr...). Reading it as a plain plane
+			// mixes neighbouring Cb and Cr samples and shows up as green/purple speckles.
 			const float cb = samplePlane(in.uv, in.uv_stride, in.width / 2, in.height / 2,
-				sx / 2.f, sy / 2.f, in.sample_bytes) - 128.f;
-			// Cb/Cr are interleaved; samplePlane cannot stride by 2, so read Cr the same way
-			// with a one-sample offset into the chroma row.
-			const float cr = samplePlane(in.uv + in.sample_bytes, in.uv_stride, in.width / 2, in.height / 2,
-				sx / 2.f, sy / 2.f, in.sample_bytes) - 128.f;
-			net_input.channel(0)[y * nw + x] = clampf(yy + 1.402f * cr, 0.f, 255.f) / 255.f;
-			net_input.channel(1)[y * nw + x] = clampf(yy - 0.344136f * cb - 0.714136f * cr, 0.f, 255.f) / 255.f;
-			net_input.channel(2)[y * nw + x] = clampf(yy + 1.772f * cb, 0.f, 255.f) / 255.f;
+				sx / 2.f, sy / 2.f, in.sample_bytes, 2, 0) - half;
+			const float cr = samplePlane(in.uv, in.uv_stride, in.width / 2, in.height / 2,
+				sx / 2.f, sy / 2.f, in.sample_bytes, 2, 1) - half;
+			net_input.channel(0)[y * nw + x] = clampf(yy + 1.402f * cr, 0.f, range) / range;
+			net_input.channel(1)[y * nw + x] = clampf(yy - 0.344136f * cb - 0.714136f * cr, 0.f, range) / range;
+			net_input.channel(2)[y * nw + x] = clampf(yy + 1.772f * cb, 0.f, range) / range;
 		}
 	}
 
@@ -186,13 +190,10 @@ bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &
 			const float r = rgb.channel(0)[src];
 			const float g = rgb.channel(1)[src];
 			const float b = rgb.channel(2)[src];
-			const float luma = (0.299f * r + 0.587f * g + 0.114f * b) * 255.f;
-			const float cb = (-0.168736f * r - 0.331264f * g + 0.5f * b) * 255.f + 128.f;
-			const float cr = (0.5f * r - 0.418688f * g - 0.081312f * b) * 255.f + 128.f;
-			if (in.sample_bytes == 1)
-				out.y[y * out.y_stride + x] = (uint8_t)(clampf(luma, 0.f, 255.f) + 0.5f);
-			else
-				((uint16_t *)(out.y + y * out.y_stride))[x] = (uint16_t)(clampf(luma, 0.f, 255.f) + 0.5f) << 6;
+			const float luma = (0.299f * r + 0.587f * g + 0.114f * b) * range;
+			const float cb = (-0.168736f * r - 0.331264f * g + 0.5f * b) * range + half;
+			const float cr = (0.5f * r - 0.418688f * g - 0.081312f * b) * range + half;
+			storeSample(out.y + y * out.y_stride + x * in.sample_bytes, luma, in.sample_bytes);
 		}
 	}
 	// Chroma is a 2x2 box average of the upscaled RGB picture.
@@ -207,8 +208,8 @@ bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &
 				{
 					const int src = (y * 2 + dy) * rgb.w + x * 2 + dx;
 					const float r = rgb.channel(0)[src], g = rgb.channel(1)[src], b = rgb.channel(2)[src];
-					cb += (-0.168736f * r - 0.331264f * g + 0.5f * b) * 127.5f + 128.f;
-					cr += (0.5f * r - 0.418688f * g - 0.081312f * b) * 127.5f + 128.f;
+					cb += (-0.168736f * r - 0.331264f * g + 0.5f * b) * half + half;
+					cr += (0.5f * r - 0.418688f * g - 0.081312f * b) * half + half;
 				}
 			}
 			const int idx = y * out.uv_stride / in.sample_bytes + x * 2;

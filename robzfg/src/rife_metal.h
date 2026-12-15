@@ -35,6 +35,8 @@ public:
 	int flowDivisor() const;
 	void setProtectStatic(bool protect);
 	bool protectStatic() const;
+	void setDampFlicker(bool damp);
+	bool dampFlicker() const;
 
 	bool ready() const;
 	bool push(const Nv12View &frame, const ColorInfo &color, std::string *error = nullptr);

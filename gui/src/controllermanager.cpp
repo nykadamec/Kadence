@@ -154,6 +154,9 @@ ControllerManager::ControllerManager(QObject *parent)
 		return;
 
 	auto timer = new QTimer(this);
+	// A coarse timer is allowed to drift and macOS coalesces it with other timers, which adds
+	// several ms of jitter before an event is even read. Input polling wants the tightest one.
+	timer->setTimerType(Qt::PreciseTimer);
 	connect(timer, &QTimer::timeout, this, &ControllerManager::HandleEvents);
 	timer->start(UPDATE_INTERVAL_MS);
 	auto move_timer = new QTimer(this);
@@ -587,13 +590,29 @@ inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {
 }
 
 inline bool Controller::HandleAxisEvent(SDL_ControllerAxisEvent event) {
+	// A trigger sample that falls to zero in one poll is not believed at once: a lost
+	// packet or a dropped event can make a held trigger read as released for a moment, and
+	// the console sees it as a click. The press is held until a sample confirms the release
+	// or the short deadline passes (see GetState).
+	auto filter = [this](uint8_t &target, int index, uint8_t value) {
+		if(value == 0 && target > 20)
+		{
+			trigger_release_pending[index] = true;
+			// Two or three polls at UPDATE_INTERVAL_MS: enough to ride out a dropped report,
+			// short enough that letting go of the trigger is not held back by the filter.
+			trigger_release_deadline[index] = SDL_GetTicks() + 12;
+			return;
+		}
+		trigger_release_pending[index] = false;
+		target = value;
+	};
 	switch(event.axis)
 	{
 		case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
-			state.l2_state = (uint8_t)(event.value >> 7);
+			filter(state.l2_state, 0, (uint8_t)(event.value >> 7));
 			break;
 		case SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
-			state.r2_state = (uint8_t)(event.value >> 7);
+			filter(state.r2_state, 1, (uint8_t)(event.value >> 7));
 			break;
 		case SDL_CONTROLLER_AXIS_LEFTX:
 			state.left_x = event.value;
@@ -780,6 +799,18 @@ QString Controller::GetVIDPIDString()
 
 ChiakiControllerState Controller::GetState()
 {
+	// Trigger glitch filter: a release that nothing confirmed by now is a real release.
+	const uint32_t now = SDL_GetTicks();
+	if(trigger_release_pending[0] && SDL_TICKS_PASSED(now, trigger_release_deadline[0]))
+	{
+		state.l2_state = 0;
+		trigger_release_pending[0] = false;
+	}
+	if(trigger_release_pending[1] && SDL_TICKS_PASSED(now, trigger_release_deadline[1]))
+	{
+		state.r2_state = 0;
+		trigger_release_pending[1] = false;
+	}
 	return state;
 }
 

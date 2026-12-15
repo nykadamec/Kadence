@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
+import org.streetpea.chiaking
+
 import "controls" as C
 
-// Robz Play's main button: filled like the letters of the icon (see RobzButtonBg).
+// Kadence's main button: filled like the letters of the icon (see RobzButtonBg).
 C.Button {
     id: button
     background: RobzButtonBg {
@@ -15,11 +17,10 @@ C.Button {
         pressed: button.pressed
         focused: button.visualFocus
     }
-    Material.foreground: enabled ? "#1A110D" : "#A08F84"
-    font.pixelSize: 17
-    font.family: "Segoe UI"
-    font.weight: Font.Black
-    font.italic: true
+    Material.foreground: enabled ? Theme.accentText : Theme.faint
+    font.pixelSize: 16
+    font.family: Theme.body
+    font.weight: Font.Bold
     leftPadding: 28
     rightPadding: 28
     topPadding: 14

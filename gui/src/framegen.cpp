@@ -56,6 +56,14 @@ const double MAX_GENERATE_LOAD = 0.8;
 // A change this large between two real frames is a cut, not motion: do not blend across it.
 const double SCENE_CUT_MEAN_DIFF = 35.0;
 const double SCENE_CUT_CHANGED_RATIO = 0.75;
+// A cut in a dark scene changes less than that, but it changes far more than the pictures
+// before it did: motion builds up from one picture to the next, a cut jumps. So a change of
+// most of the picture that is several times the change between the two pictures before is a
+// cut as well. (The first pictures of a stream, and pictures after a repeat-free stretch,
+// have nothing to compare with and go by the rule above only.)
+const double SCENE_CUT_JUMP_MIN_DIFF = 6.0;
+const double SCENE_CUT_JUMP_RATIO = 4.0;
+const double SCENE_CUT_JUMP_CHANGED_RATIO = 0.6;
 // A picture that differs from the one before by this little is the same picture again as far
 // as the eye goes: an encoder still refining a still screen, a clock ticking in a corner.
 // Nothing is generated in front of it. It would show no motion, and on a still screen such
@@ -174,6 +182,44 @@ bool isWideFormat(const AVFrame *frame)
 	return frame->format == AV_PIX_FMT_P010LE;
 }
 
+// How close two pictures of the same size are, in dB, from their brightness plane (where
+// interpolation errors show). -1 when they cannot be compared. 99 dB for the same picture.
+double picturePsnr(const AVFrame *a, const AVFrame *b)
+{
+	if(!a || !b || a->format != b->format || a->width != b->width || a->height != b->height)
+		return -1.0;
+	const bool wide = isWideFormat(a);
+	const double peak = wide ? 1023.0 : 255.0;
+	double sum = 0.0;
+	for(int y = 0; y < a->height; y++)
+	{
+		if(wide)
+		{
+			const uint16_t *pa = (const uint16_t *)(a->data[0] + (size_t)y * a->linesize[0]);
+			const uint16_t *pb = (const uint16_t *)(b->data[0] + (size_t)y * b->linesize[0]);
+			for(int x = 0; x < a->width; x++)
+			{
+				const double d = (double)pa[x] - (double)pb[x];
+				sum += d * d;
+			}
+		}
+		else
+		{
+			const uint8_t *pa = a->data[0] + (size_t)y * a->linesize[0];
+			const uint8_t *pb = b->data[0] + (size_t)y * b->linesize[0];
+			for(int x = 0; x < a->width; x++)
+			{
+				const double d = (double)pa[x] - (double)pb[x];
+				sum += d * d;
+			}
+		}
+	}
+	const double mse = sum / ((double)a->width * a->height);
+	if(mse <= 0.0)
+		return 99.0;
+	return 10.0 * std::log10(peak * peak / mse);
+}
+
 bool isSupportedFormat(const AVFrame *frame)
 {
 	if(!frame || frame->hw_frames_ctx)
@@ -254,6 +300,12 @@ struct FrameGenStage::Engine
 	std::string gpuName() const
 	{
 		return fake_ms > 0.0 ? std::string("a stand-in for the GPU (ROBZPLAY_FRAMEGEN_FAKE_MS)") : rife.gpuName();
+	}
+
+	// Why the fastest backend is not in use, empty when it is.
+	std::string backendNote() const
+	{
+		return fake_ms > 0.0 ? std::string() : rife.backendNote();
 	}
 
 	bool push(const robzfg::Nv12View &view, const robzfg::ColorInfo &color, std::string *error)
@@ -338,6 +390,40 @@ struct FrameGenStage::Engine
 	// where a frame made only to learn what it costs goes (see probeCost)
 	std::vector<uint8_t> probe_picture;
 	bool probe_flip = false;
+
+	// the change between the two pictures before the one being worked on (see
+	// SCENE_CUT_JUMP_MIN_DIFF)
+	double previous_pair_diff = 0.0;
+	bool have_previous_pair = false;
+
+	// The 30 fps lock (Config::force_30fps): which slots carry the game's pictures. Until the
+	// phase is known the pictures decide as usual, and each one recognised says what it is;
+	// three in a row that agree lock it.
+	bool lock_phase_known = false;
+	int lock_phase = 0;
+	int lock_agree = 0;
+
+	// The test mode (Config::test_mode). Every other new picture of the game is kept as the
+	// real frame the next generated one has to match. Nothing is generated from it.
+	AVFrame *test_mid = nullptr;
+	unsigned int test_pictures = 0; // new pictures seen since the mode began
+	unsigned int test_frames = 0;
+	double test_psnr_sum = 0.0;
+	double test_psnr_worst = 100.0;
+
+	void forgetTestFrame()
+	{
+		av_frame_free(&test_mid);
+	}
+
+	void resetTest()
+	{
+		forgetTestFrame();
+		test_pictures = 0;
+		test_frames = 0;
+		test_psnr_sum = 0.0;
+		test_psnr_worst = 100.0;
+	}
 
 	// when each picture is shown (robzfg/timeline.h), and what it said about the frame
 	// that is being worked on
@@ -522,12 +608,32 @@ void FrameGenStage::start(const Config &new_config, PresentFn present_fn)
 	requested_target_fps.store(0, std::memory_order_release);
 	requested_auto_scale.store(-1, std::memory_order_release);
 	requested_protect_static.store(-1, std::memory_order_release);
+	requested_damp_flicker.store(-1, std::memory_order_release);
 	requested_enabled.store(-1, std::memory_order_release);
+	requested_dips.store(-1, std::memory_order_release);
+	requested_force30.store(-1, std::memory_order_release);
+	requested_test.store(-1, std::memory_order_release);
 	stats_unique.store(0);
 	stats_presented.store(0);
 	stat_source_fps.store(0.0);
 	stat_output_fps.store(0.0);
 	stat_generate_ms.store(0.0);
+	stat_low_one_fps.store(0.0);
+	stat_output_latency_ms.store(0.0);
+	stat_dipping.store(false);
+	stat_test_frames.store(0);
+	stat_test_psnr.store(0.0);
+	stat_test_worst.store(0.0);
+	live_target_fps.store(config.target_fps);
+	{
+		std::lock_guard<std::mutex> lock(pace.mutex);
+		pace.intervals.clear();
+		pace.last_present_us = 0;
+		pace.latency_ms = 0.0;
+		pace.latency_valid = false;
+		pace.interval_max_us = 0;
+		pace.stutters = 0;
+	}
 	takeHealth(); // nothing of an earlier stream is left in the counters
 	setStatus(config.enabled ? "loading" : "off");
 #ifdef _WIN32
@@ -657,6 +763,7 @@ void FrameGenStage::submit(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 
 		stats_unique.fetch_add(1);
 		stats_presented.fetch_add(1);
 		health_real.fetch_add(1);
+		notePresent(false, chiaki_time_now_monotonic_us());
 		present(frame, frames_lost, delivery_us);
 		return;
 	}
@@ -718,6 +825,7 @@ void FrameGenStage::presenterMain()
 			health_late.fetch_add(1);
 		raiseTo(health_late_max_us, late_us);
 		(item.generated ? health_generated : health_real).fetch_add(1);
+		notePresent(item.generated, item.arrival_us);
 		present(item.frame, item.frames_lost, static_cast<qint64>(now));
 		lock.lock();
 	}
@@ -809,6 +917,7 @@ void FrameGenStage::applyPendingSettings()
 		if((unsigned int)fps != config.target_fps)
 		{
 			config.target_fps = static_cast<unsigned int>(fps);
+			live_target_fps.store(config.target_fps);
 			if(engine)
 				engine->timeline.reset(1000000.0 / (config.stream_fps > 0 ? (double)config.stream_fps : 60.0),
 					static_cast<unsigned int>(fps), MAX_INTERMEDIATES);
@@ -832,6 +941,15 @@ void FrameGenStage::applyPendingSettings()
 			engine->rife.setProtectStatic(config.protect_static);
 	}
 
+	const int damp = requested_damp_flicker.load(std::memory_order_acquire);
+	if(damp >= 0)
+	{
+		requested_damp_flicker.store(-1, std::memory_order_release);
+		config.damp_flicker = damp != 0;
+		if(engine && engine->ok)
+			engine->rife.setDampFlicker(config.damp_flicker);
+	}
+
 	const int enabled = requested_enabled.load(std::memory_order_acquire);
 	if(enabled >= 0)
 	{
@@ -850,6 +968,78 @@ void FrameGenStage::applyPendingSettings()
 			emit stateChanged();
 		}
 	}
+
+	const int dips = requested_dips.load(std::memory_order_acquire);
+	if(dips >= 0)
+	{
+		requested_dips.store(-1, std::memory_order_release);
+		config.smooth_dips = dips != 0;
+		if(engine)
+			engine->timeline.setDipSmoothing(config.smooth_dips);
+		qCInfo(robzFrameGen) << (config.smooth_dips ? "Dip smoothing enabled" : "Dip smoothing disabled");
+	}
+
+	const int force30 = requested_force30.load(std::memory_order_acquire);
+	if(force30 >= 0)
+	{
+		requested_force30.store(-1, std::memory_order_release);
+		if(config.force_30fps != (force30 != 0))
+		{
+			config.force_30fps = force30 != 0;
+			// the pictures decide again from the beginning, so the phase is learnt anew
+			if(engine)
+			{
+				engine->lock_phase_known = false;
+				engine->lock_agree = 0;
+				engine->dedup.reset();
+			}
+			qCInfo(robzFrameGen) << (config.force_30fps ? "Game frame rate locked to 30 fps" : "Game frame rate recognised from the pictures again");
+		}
+	}
+
+	const int test = requested_test.load(std::memory_order_acquire);
+	if(test >= 0)
+	{
+		requested_test.store(-1, std::memory_order_release);
+		const bool on = test != 0;
+		if(on != config.test_mode)
+		{
+			config.test_mode = on;
+			// nothing is generated across the change: the pairs start anew
+			flushSchedule();
+			if(engine)
+			{
+				engine->resetTest();
+				engine->forgetFrames();
+				engine->timeline.forgetPrevious();
+			}
+			qCInfo(robzFrameGen) << (on ? "Test mode on: every other frame is left out, generated again and compared with the real one"
+				: "Test mode off");
+			emit stateChanged();
+		}
+	}
+
+	const int sr_width = requested_sr_width.load(std::memory_order_acquire);
+	if(sr_width >= 0)
+	{
+		const int sr_height = requested_sr_height.load(std::memory_order_acquire);
+		requested_sr_width.store(-1, std::memory_order_release);
+		if(sr_width != config.superres_target_width || sr_height != config.superres_target_height)
+		{
+			config.superres_target_width = sr_width;
+			config.superres_target_height = sr_height;
+			config.superres_enabled = sr_width > 0 && sr_height > 0;
+			// Motion history belongs to the old size. Start a fresh pair so the first
+			// generated frame is not estimated across the resolution change.
+			if(engine && engine->ok)
+			{
+				engine->rife.reset();
+				engine->timeline.forgetPrevious();
+			}
+			qCInfo(robzFrameGen).noquote() << QString::asprintf(
+				"Super resolution target changed live to %d x %d", sr_width, sr_height);
+		}
+	}
 }
 
 void FrameGenStage::workerMain()
@@ -862,6 +1052,7 @@ void FrameGenStage::workerMain()
 	carried_frames_lost = 0;
 	engine->timeline.reset(1000000.0 / (config.stream_fps > 0 ? (double)config.stream_fps : 60.0),
 		config.target_fps >= 100 ? 120u : 60u, MAX_INTERMEDIATES);
+	engine->timeline.setDipSmoothing(config.smooth_dips);
 	engine->openTrace();
 	stats_window_start_us = chiaki_time_now_monotonic_us();
 
@@ -881,6 +1072,7 @@ void FrameGenStage::workerMain()
 		rife_config.flow_divisor = (config.flow_divisor == 0) ? 2 : config.flow_divisor;
 #endif
 		rife_config.protect_static = config.protect_static;
+		rife_config.damp_flicker = config.damp_flicker;
 		// ROBZPLAY_FRAMEGEN_GPU=<index> runs frame generation on that GPU instead of the first
 		// discrete one (robzfg-lab gpus lists them): for trying things out on a second GPU
 		// while the first one is busy.
@@ -895,6 +1087,12 @@ void FrameGenStage::workerMain()
 			qCInfo(robzFrameGen).nospace() << "Frame generation ready on " << QString::fromStdString(engine->gpuName())
 				<< " in " << qRound(ms) << " ms (model " << config.model_dir << ", flow divisor " << rife_config.flow_divisor
 				<< ", target " << config.target_fps << " fps)";
+			// A fall back to the slower backend costs about twice the time per frame, which at
+			// 30 -> 60 no longer fits; say so instead of leaving it to be guessed from a frame
+			// rate that stays at 30.
+			const std::string backend_note = engine->backendNote();
+			if(!backend_note.empty())
+				qCWarning(robzFrameGen).noquote() << "Metal frame generation is not available, using the slower Vulkan one:" << QString::fromStdString(backend_note);
 			engine->divisor = rife_config.flow_divisor;
 			health_divisor.store(rife_config.flow_divisor);
 			health_too_heavy.store(false);
@@ -1000,6 +1198,10 @@ void FrameGenStage::workerMain()
 	for(Item &item : leftover)
 		av_frame_free(&item.frame.frame);
 	av_frame_free(&compare_prev);
+	if(engine->test_frames)
+		qCInfo(robzFrameGen).noquote() << QString::asprintf("[test mode] %u generated frames compared with the real ones: PSNR %.1f dB on average, %.1f dB at the worst",
+			engine->test_frames, engine->test_psnr_sum / (double)engine->test_frames, engine->test_psnr_worst);
+	engine->forgetTestFrame();
 	engine.reset();
 }
 
@@ -1025,7 +1227,52 @@ FrameGenStage::Health FrameGenStage::takeHealth()
 	health.picture_late_ms = (double)health_picture_late_us.load() / 1000.0;
 	health.source_slots = health_source_slots.load();
 	health.probe_frames = health_probes.exchange(0);
+	health.dips_smoothed = health_dips.exchange(0);
+	health.low_one_fps = stat_low_one_fps.load();
+	health.output_latency_ms = stat_output_latency_ms.load();
+	{
+		std::lock_guard<std::mutex> lock(pace.mutex);
+		health.interval_max_ms = (double)pace.interval_max_us / 1000.0;
+		health.stutters = pace.stutters;
+		pace.interval_max_us = 0;
+		pace.stutters = 0;
+	}
 	return health;
+}
+
+// The moments frames go to the window, and for real frames how long they took from arriving
+// decoded: the numbers behind the lowOneFps and outputLatencyMs properties. Called on the
+// presenter thread, or on the decoder's thread while frames pass straight through.
+void FrameGenStage::notePresent(bool generated, uint64_t arrival_us)
+{
+	const uint64_t now = chiaki_time_now_monotonic_us();
+	// longer than two output periods and a frame's allowance is a stutter; a second and more
+	// is the stream having paused (a menu, a still screen), not one
+	const uint64_t stutter_us = 2000000 / std::max(1u, live_target_fps.load()) + 4000;
+	std::lock_guard<std::mutex> lock(pace.mutex);
+	if(pace.last_present_us && now > pace.last_present_us)
+	{
+		const uint64_t interval = now - pace.last_present_us;
+		pace.intervals.push_back(interval);
+		if(pace.intervals.size() > PACE_KEEP)
+			pace.intervals.pop_front();
+		if(interval > stutter_us && interval < 1000000)
+			pace.stutters++;
+		if(interval < 1000000)
+			pace.interval_max_us = std::max(pace.interval_max_us, interval);
+	}
+	pace.last_present_us = now;
+	if(!generated && arrival_us && now >= arrival_us)
+	{
+		const double ms = (double)(now - arrival_us) / 1000.0;
+		if(!pace.latency_valid)
+		{
+			pace.latency_ms = ms;
+			pace.latency_valid = true;
+		}
+		else
+			pace.latency_ms += (ms - pace.latency_ms) * (ms > pace.latency_ms ? 0.2 : 0.03);
+	}
 }
 
 void FrameGenStage::publishStats()
@@ -1038,6 +1285,35 @@ void FrameGenStage::publishStats()
 	stat_source_fps.store(stats_unique.exchange(0) / seconds);
 	stat_output_fps.store(stats_presented.exchange(0) / seconds);
 	stat_generate_ms.store(engine ? engine->generate_ms_avg : 0.0);
+	stat_dipping.store(engine && engine->ok ? engine->timeline.dipping() : false);
+	if(engine)
+	{
+		stat_test_frames.store(engine->test_frames);
+		stat_test_psnr.store(engine->test_frames ? engine->test_psnr_sum / (double)engine->test_frames : 0.0);
+		stat_test_worst.store(engine->test_frames ? engine->test_psnr_worst : 0.0);
+	}
+	// 1% low from the last ten seconds of frame intervals: the interval one in a hundred is
+	// longer than, as a frame rate. As RTSS and PresentMon count it, by the moment a frame is
+	// handed over.
+	{
+		std::vector<uint64_t> recent;
+		double latency_ms = 0.0;
+		{
+			std::lock_guard<std::mutex> lock(pace.mutex);
+			const size_t from = pace.intervals.size() > PACE_WINDOW ? pace.intervals.size() - PACE_WINDOW : 0;
+			recent.assign(pace.intervals.begin() + static_cast<std::ptrdiff_t>(from), pace.intervals.end());
+			latency_ms = pace.latency_valid ? pace.latency_ms : 0.0;
+		}
+		stat_output_latency_ms.store(latency_ms);
+		double low = 0.0;
+		if(recent.size() >= 100)
+		{
+			const size_t index = recent.size() - recent.size() / 100 - 1;
+			std::nth_element(recent.begin(), recent.begin() + static_cast<std::ptrdiff_t>(index), recent.end());
+			low = 1000000.0 / (double)recent[index];
+		}
+		stat_low_one_fps.store(low);
+	}
 	stats_window_start_us = now;
 }
 
@@ -1113,7 +1389,29 @@ void FrameGenStage::process(Item &item)
 	const uint64_t compare_begin_us = chiaki_time_now_monotonic_us();
 	const robzfg::FrameDifference diff = engine->dedup.measure(view);
 	const double compare_ms = (double)(chiaki_time_now_monotonic_us() - compare_begin_us) / 1000.0;
-	if(engine->dedup.classify(diff))
+
+	// Whether this is the picture of the frame before again. As a rule the picture says
+	// (robzfg/dedup.h). With the 30 fps lock on, the slots say: every second slot of the
+	// stream carries a new picture of the game. Which two of them, the first pictures say
+	// until three in a row agree (Engine::lock_phase); a picture found by its change is
+	// always the first of its two copies, and showing the first copy is what keeps the delay
+	// as short as with the automatic recognition.
+	bool repeat;
+	if(config.force_30fps && engine->lock_phase_known)
+		repeat = ((engine->frame_slot % 2) + 2) % 2 != engine->lock_phase;
+	else
+	{
+		repeat = engine->dedup.classify(diff);
+		if(config.force_30fps && !repeat)
+		{
+			const int phase = (int)((engine->frame_slot % 2) + 2) % 2;
+			engine->lock_agree = phase == engine->lock_phase ? engine->lock_agree + 1 : 1;
+			engine->lock_phase = phase;
+			if(engine->lock_agree >= 3)
+				engine->lock_phase_known = true;
+		}
+	}
+	if(repeat)
 	{
 		// a repeat of the frame we already have: the console had nothing new to send
 		health_repeats.fetch_add(1);
@@ -1124,6 +1422,24 @@ void FrameGenStage::process(Item &item)
 	}
 	engine->dedup.accept(view);
 	stats_unique.fetch_add(1);
+
+	if(config.test_mode)
+	{
+		// Every second new picture is the one a generated frame has to match: it is kept
+		// and not shown, and nothing is generated from it. The pictures around it are the
+		// pair, as they would be for a game running at half the frame rate.
+		if(engine->test_pictures % 2 == 1)
+		{
+			engine->forgetTestFrame();
+			engine->test_mid = av_frame_clone(frame);
+			engine->test_pictures++;
+			engine->traceFrame(item.arrival_us, 'M', &diff, nullptr, 0);
+			carried_frames_lost += item.frames_lost;
+			av_frame_free(&item.frame.frame);
+			return;
+		}
+		engine->test_pictures++;
+	}
 
 	// AI upscaling runs on the real frame before motion estimation, so frame generation
 	// works at the higher resolution and only one SR pass is needed per real frame.
@@ -1165,7 +1481,16 @@ void FrameGenStage::process(Item &item)
 		}
 	}
 
-	const bool scene_cut = diff.comparable && diff.mean_abs_diff > SCENE_CUT_MEAN_DIFF && diff.changed_ratio > SCENE_CUT_CHANGED_RATIO;
+	// A cut: most of the picture changed, and either it changed outright (the first rule) or
+	// several times more than the two pictures before changed (the second, see
+	// SCENE_CUT_JUMP_MIN_DIFF). Nothing is generated across a cut.
+	const bool most_changed = diff.comparable && diff.changed_ratio > SCENE_CUT_JUMP_CHANGED_RATIO;
+	const bool scene_cut = most_changed
+		&& ((diff.mean_abs_diff > SCENE_CUT_MEAN_DIFF && diff.changed_ratio > SCENE_CUT_CHANGED_RATIO)
+			|| (engine->have_previous_pair && diff.mean_abs_diff > SCENE_CUT_JUMP_MIN_DIFF
+				&& diff.mean_abs_diff > SCENE_CUT_JUMP_RATIO * std::max(engine->previous_pair_diff, 0.1)));
+	engine->previous_pair_diff = diff.mean_abs_diff;
+	engine->have_previous_pair = diff.comparable;
 	const int64_t picture_spacing = engine->have_picture_slot ? engine->frame_slot - engine->picture_slot : 0;
 	engine->picture_slot = engine->frame_slot;
 	engine->have_picture_slot = true;
@@ -1214,6 +1539,10 @@ void FrameGenStage::process(Item &item)
 	health_latency_us.store((uint64_t)std::max(0.0, plan.latency_us));
 	health_picture_late_us.store((uint64_t)std::max(0.0, engine->timeline.pictureLateness()));
 	health_source_slots.store(engine->timeline.nominalSlots());
+	// a hole that got a picture in each of its slots, which only the raised delay of dip
+	// smoothing makes possible
+	if(plan.dipping && plan.spacing == engine->timeline.nominalSlots() + 1 && (int)plan.generated.size() >= plan.spacing - 1)
+		health_dips.fetch_add(1);
 
 	// Never take on more than the GPU can finish inside one interval: of several frames
 	// only the one nearest the middle is made then.
@@ -1293,6 +1622,11 @@ void FrameGenStage::process(Item &item)
 	int32_t lost_for_first = item.frames_lost;
 	item.frames_lost = 0;
 
+	// Test mode (Config::test_mode): the generated frame nearest the middle of the pair is
+	// kept, to be compared with the real picture the stream held back for it.
+	AVFrame *test_generated = nullptr;
+	float test_distance = 2.0f;
+
 	for(int k = 1; k <= count; k++)
 	{
 		const float t = plan.generated[(size_t)k - 1].t;
@@ -1339,12 +1673,17 @@ void FrameGenStage::process(Item &item)
 				}
 			}
 		}
+		if(config.test_mode && engine->test_mid && std::abs(t - 0.5f) < test_distance)
+		{
+			test_distance = std::abs(t - 0.5f);
+			av_frame_free(&test_generated);
+			test_generated = av_frame_clone(mid);
+		}
 		if(engine->warmup_left > 0)
 			engine->warmup_left--;
 		else
 		{
-			trackDuration(engine->generate_ms_avg, timing.total_ms);
-			trackDuration(k == 1 ? engine->first_ms_avg : engine->rest_ms_avg, timing.total_ms);
+			trackDuration(engine->generate_ms_avg, timing.total_ms);			trackDuration(k == 1 ? engine->first_ms_avg : engine->rest_ms_avg, timing.total_ms);
 			const uint64_t generate_us = (uint64_t)(std::max(0.0, timing.total_ms) * 1000.0);
 			health_generate_count.fetch_add(1);
 			health_generate_sum_us.fetch_add(generate_us);
@@ -1398,6 +1737,19 @@ void FrameGenStage::process(Item &item)
 
 	item.frames_lost = lost_for_first;
 	item.frame.duration = pair_duration / (count + 1);
+	// Test mode: compare the generated frame with the picture that was held back for it.
+	if(test_generated)
+	{
+		const double psnr = picturePsnr(test_generated, engine->test_mid);
+		if(psnr >= 0.0)
+		{
+			engine->test_frames++;
+			engine->test_psnr_sum += psnr;
+			engine->test_psnr_worst = std::min(engine->test_psnr_worst, psnr);
+		}
+		av_frame_free(&test_generated);
+		engine->forgetTestFrame();
+	}
 	useUpscaled();
 	if(compare && av_frame_make_writable(item.frame.frame) >= 0)
 		drawCompare(item.frame.frame, compare_left_fps, compare_right_fps);

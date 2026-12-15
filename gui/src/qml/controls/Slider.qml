@@ -6,6 +6,7 @@ Slider {
     property bool firstInFocusChain: false
     property bool lastInFocusChain: false
     property bool sendOutput: false
+    implicitHeight: 32
 
     Keys.onPressed: (event) => {
         switch (event.key) {

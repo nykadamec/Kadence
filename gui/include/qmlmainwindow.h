@@ -73,6 +73,9 @@ class QmlMainWindow : public QWindow
     Q_PROPERTY(double displayFps READ displayFps NOTIFY displayFpsChanged)
     // Robz Play: reads the text of the stream and draws its translation over the picture
     Q_PROPERTY(GameTranslation *translation READ translation CONSTANT)
+    // Custom titlebar state (frameless window)
+    Q_PROPERTY(bool windowMaximized READ windowMaximized NOTIFY windowChromeChanged)
+    Q_PROPERTY(bool windowFullscreen READ windowFullscreen NOTIFY windowChromeChanged)
 
 public:
     enum class UpdateRequestReason {
@@ -169,6 +172,9 @@ public:
     Q_INVOKABLE void setVibranceLevel(int level) { vibrance_level.storeRelease(qBound(0, level, 2)); }
     // Quick debanding toggle
     Q_INVOKABLE void setDebandQuickEnabled(bool enabled) { deband_quick_enabled.storeRelease(enabled ? 1 : 0); }
+    // Colour look (C5): loads a .cube 3D LUT for the picture; an empty path turns it off.
+    // The setting is stored, so it comes back with the next start.
+    Q_INVOKABLE void setColorLut(const QString &path);
     // Diagnostics (frame generation self-test): count a frame as shown without rendering it,
     // and save what the overlay currently draws to an image file.
     void notePresentedFrame() { presented_frames_counter.fetchAndAddRelaxed(1); }
@@ -176,6 +182,22 @@ public:
     double displayFps() const { return display_fps; }
     Q_INVOKABLE void noteLoadingTransitionComplete();
     Q_INVOKABLE void presentStartupWarmupFrame(unsigned width, unsigned height, bool hdr);
+
+    // Custom titlebar (frameless window): window-system move/resize driven from QML.
+    // Edges use the QML/Qt edge bit values (Left=1, Top=2, Right=4, Bottom=8, ...).
+    Q_INVOKABLE void startWindowMove() { startSystemMove(); }
+    Q_INVOKABLE void startWindowResize(int edges) { startSystemResize(Qt::Edges(edges)); }
+    Q_INVOKABLE void toggleWindowMaximized()
+    {
+        if (windowState() & Qt::WindowMaximized)
+            showNormal();
+        else
+            showMaximized();
+    }
+    Q_INVOKABLE void minimizeWindow() { showMinimized(); }
+    Q_INVOKABLE void closeWindow() { close(); }
+    bool windowMaximized() const { return (windowState() & Qt::WindowMaximized) != 0; }
+    bool windowFullscreen() const { return (windowState() & Qt::WindowFullScreen) != 0; }
     void armVerbosePlaceboQuietWindow();
     bool startupWarmupFrameActive() const { return startup_warmup_frame_active; }
 
@@ -219,6 +241,7 @@ signals:
     void displayFpsChanged();
     void loadingTransitionCompleteChanged();
     void statsOverlayActiveChanged();
+    void windowChromeChanged();
 
 private:
     friend class BufferedPlaybackPacerThread;
@@ -231,6 +254,10 @@ private:
     void doneOpenGLContextCurrent();
 
     void init(Settings *settings, bool exit_app_on_stream_exit = false);
+    // Frameless window: clip to a rounded rect (macOS-style corner radius), cleared in fullscreen
+    void updateWindowMask();
+    // macOS: transparent native titlebar with full-size content (native corner radius)
+    void applyMacTransparentTitlebar();
     pl_gpu placeboGpu() const;
     void update();
     void scheduleUpdate(bool force = false);
@@ -509,6 +536,10 @@ private:
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
     pl_options renderparams_opts = {};
     bool renderparams_changed = false;
+    // The 3D LUT of the colour look (see setColorLut), and the tone mapping that brings HDR
+    // streams to an SDR monitor readable.
+    struct pl_custom_lut *color_lut = nullptr;
+    struct pl_color_map_params hdr_color_map_params = {};
     const struct pl_hook *fsr_hook = nullptr;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;
     const struct pl_hook *fsrcnnx_hook_16 = nullptr;

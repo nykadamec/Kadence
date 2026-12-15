@@ -20,7 +20,7 @@ DialogView {
     }
     buttonVisible: false
 
-    // Robz Play: without a browser inside the app (the usual case on Windows) the sign-in goes
+    // Kadence: without a browser inside the app (the usual case on Windows) the sign-in goes
     // through the web browser, step by step (PsnSignInGuide.qml), and the PSN connection is set up
     // here on the page: "" (not yet), "working", "error" or "done"
     property string tokenState: ""
@@ -287,7 +287,7 @@ DialogView {
                         web.url = Chiaki.psnLoginUrl();
                         web.anchors.fill = webView;
                     } catch (error) {
-                        // Robz Play: no browser inside the app (the Windows build has none) is the
+                        // Kadence: no browser inside the app (the Windows build has none) is the
                         // usual case, not an error: the sign-in goes through the web browser
                         console.info('No browser inside the app; signing in through the web browser (' + error + ')');
                         extBrowserButton.clicked();
@@ -319,19 +319,19 @@ DialogView {
                     Label {
                         Layout.fillWidth: true
                         text: dialog.expired ? qsTr("Your PSN sign-in has run out") : qsTr("Sign in to PSN once")
-                        color: "#FBF4EC"
-                        font.family: "Segoe UI"
-                        font.weight: Font.Black
-                        font.italic: true
-                        font.pixelSize: 30
+                        color: Theme.txt
+                        font.family: Theme.display
+                        font.pixelSize: 28
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.4
                         wrapMode: Text.Wrap
                     }
                     Label {
                         Layout.fillWidth: true
                         text: dialog.expired
                               ? qsTr("Sign in again to keep playing away from home. It goes the same way as the first time.")
-                              : qsTr("This lets you play away from home and finds your consoles by itself. You sign in on Sony's own page; Robz Play never sees your password.")
-                        color: "#CDBFB4"
+                              : qsTr("This lets you play away from home and finds your consoles by itself. You sign in on Sony's own page; Kadence never sees your password.")
+                        color: Theme.dim
                         font.pixelSize: 15
                         wrapMode: Text.Wrap
                     }
@@ -378,11 +378,11 @@ DialogView {
                         TextArea {
                             readOnly: true
                             text: dialog.tokenLog
-                            color: "#A08F84"
+                            color: Theme.faint
                             font.pixelSize: 12
-                            font.family: "Consolas"
+                            font.family: Theme.mono
                             wrapMode: TextEdit.Wrap
-                            background: Rectangle { color: "#171312"; radius: 8 }
+                            background: Rectangle { color: Theme.ink2; radius: 8 }
                         }
                     }
                 }

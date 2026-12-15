@@ -9,6 +9,7 @@
 
 #define PL_LIBAV_IMPLEMENTATION 0
 #include <libplacebo/utils/libav.h>
+#include <libplacebo/shaders/lut.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -23,6 +24,11 @@ extern "C" {
 #include <QByteArray>
 #include <QPointer>
 #include <QColor>
+#include <QPainterPath>
+#include <QRegion>
+#if defined(Q_OS_MACOS)
+#include <objc/message.h>
+#endif
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QThread>
@@ -168,10 +174,10 @@ public:
         valueFont.setPixelSize(18);
         valueFont.setBold(true);
 
-        bitrateRow = makeRow(tr("Mbps"), QColor(QStringLiteral("#D97757")), titleFont, valueFont, bitrateValue);
-        // Robz Play frame generation: real frames per second > frames shown, and its cost or state
-        frameGenFpsRow = makeRow(tr("fps real > shown"), QColor(QStringLiteral("#D97757")), titleFont, valueFont, frameGenFpsValue);
-        frameGenStateRow = makeRow(tr("frame generation"), QColor(QStringLiteral("#D97757")), titleFont, valueFont, frameGenStateValue);
+        bitrateRow = makeRow(tr("Mbps"), QColor(QStringLiteral("#6B9BFF")), titleFont, valueFont, bitrateValue);
+        // Kadence frame generation: real frames per second > frames shown, and its cost or state
+        frameGenFpsRow = makeRow(tr("fps real > shown"), QColor(QStringLiteral("#6B9BFF")), titleFont, valueFont, frameGenFpsValue);
+        frameGenStateRow = makeRow(tr("frame generation"), QColor(QStringLiteral("#6B9BFF")), titleFont, valueFont, frameGenStateValue);
         queueRow = makeRow(tr("queue depth avg"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, queueDepthValue);
         pendingRow = makeRow(tr("pending frame age"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, pendingAgeValue);
         packetLossRow = makeRow(tr("packet loss"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, packetLossValue);
@@ -182,7 +188,7 @@ public:
         statsPanel = panel;
         statsPanel->hide();
 
-        // Robz Play FPS counter: a small panel of its own in the top-left corner, switched
+        // Kadence FPS counter: a small panel of its own in the top-left corner, switched
         // on and off independently of the stats panel
         fpsPanel = new QFrame(this);
         fpsPanel->setObjectName(QStringLiteral("fpsPanel"));
@@ -200,7 +206,7 @@ public:
         fpsFont.setPixelSize(26);
         fpsFont.setBold(true);
         fpsValue->setFont(fpsFont);
-        fpsValue->setStyleSheet(QStringLiteral("color: #D97757;"));
+        fpsValue->setStyleSheet(QStringLiteral("color: #6B9BFF;"));
         fpsDetail = new QLabel(fpsPanel);
         QFont fpsDetailFont;
         fpsDetailFont.setPixelSize(13);
@@ -2776,6 +2782,8 @@ QmlMainWindow::~QmlMainWindow()
     pl_cache_destroy(&placebo_cache);
     pl_queue_destroy(&placebo_queue);
     pl_renderer_destroy(&placebo_renderer);
+    if (color_lut)
+        pl_lut_free(&color_lut);
     // User shader hooks hold a reference to the GPU (their descriptors destroy
     // buffers/textures via p->gpu), so they must be released before the GPU is.
     pl_mpv_user_shader_destroy(&fsr_hook);
@@ -2901,6 +2909,30 @@ void QmlMainWindow::presentStartupWarmupFrame(unsigned width, unsigned height, b
     startup_warmup_frame_active = false;
 }
 
+void QmlMainWindow::setColorLut(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        qCWarning(chiakiGui) << "Cannot open colour LUT" << path;
+        return;
+    }
+    const QByteArray data = file.readAll();
+    struct pl_custom_lut *lut = pl_lut_parse_cube(placebo_log, data.constData(), static_cast<size_t>(data.size()));
+    if (!lut) {
+        qCWarning(chiakiGui) << "Not a 3D LUT:" << path;
+        return;
+    }
+    {
+        QMutexLocker locker(&placebo_state_mutex);
+        if (color_lut)
+            pl_lut_free(&color_lut);
+        color_lut = lut;
+    }
+    settings->SetLutPath(path);
+    qCInfo(chiakiGui) << "Colour LUT loaded:" << path;
+    scheduleUpdate(true, UpdateRequestReason::Unknown);
+}
+
 void QmlMainWindow::armVerbosePlaceboQuietWindow()
 {
     placebo_verbose_log_quiet_until_us.store(chiaki_time_now_monotonic_us() + 3000000, std::memory_order_relaxed);
@@ -3002,9 +3034,9 @@ void QmlMainWindow::setSettings(Settings *new_settings)
     QString profile = settings->GetCurrentProfile();
     qCCritical(chiakiGui) << "Current Profile: " << profile;
     if(profile.isEmpty())
-        QGuiApplication::setApplicationDisplayName("Robz Play");
+        QGuiApplication::setApplicationDisplayName("Kadence");
     else
-        QGuiApplication::setApplicationDisplayName(QString("Robz Play:%1").arg(profile));
+        QGuiApplication::setApplicationDisplayName(QString("Kadence:%1").arg(profile));
     this->setTitle(QGuiApplication::applicationDisplayName());
 }
 
@@ -3033,6 +3065,7 @@ void QmlMainWindow::show()
     }
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
+    applyMacTransparentTitlebar();
 
     if (qEnvironmentVariable("XDG_CURRENT_DESKTOP") == "gamescope")
         fullscreenTime();
@@ -3142,7 +3175,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
         return;
     presented_frames_counter.fetchAndAddRelaxed(1);
 
-    // Robz Play: a frame a few times a second is enough to read the text off the screen;
+    // Kadence: a frame a few times a second is enough to read the text off the screen;
     // the call is cheap and does nothing while the translation is off.
     if (game_translation)
         game_translation->submitFrame(frame.frame);
@@ -4961,15 +4994,15 @@ void QmlMainWindow::doneOpenGLContextCurrent()
 
 void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 {
-    // Robz Play: the text translation reads the frames the decoder hands over. It stays off
-    // unless it is switched on in the settings (or with Alt+T during a stream).
+    // Kadence: the text translation reads the frames the decoder hands over. It is only
+    // ever switched on by hand (Alt+T or the switch in Settings); a start is always off.
     game_translation = new GameTranslation(this);
     game_translation->configure(settings->GetTranslateTarget(), settings->GetTranslateSource(),
         settings->GetTranslateInterval());
-    game_translation->setEnabled(settings->GetTranslateEnabled());
+    game_translation->setEnabled(false);
 
     bypass_frame_queue = settings->GetDirectFrameMapping();
-    // Robz Play: OpenGL kept after Vulkan failed to start twice in a row lasts until the next
+    // Kadence: OpenGL kept after Vulkan failed to start twice in a row lasts until the next
     // version, which tries Vulkan again
     if (settings->GetRenderBackend() == RenderBackend::OpenGL) {
         const QString fallback_version = settings->GetVulkanFallbackVersion();
@@ -4981,6 +5014,20 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
         }
     }
     render_backend = settings->GetRenderBackend();
+    // Custom titlebar: on macOS the native titlebar stays (transparent, content drawn
+    // underneath it) so the window keeps its native corner radius and shadow; the QML
+    // titlebar in Main.qml draws the rest and drives move/resize. Elsewhere frameless.
+#if defined(Q_OS_MACOS)
+    // (transparent titlebar applied in show(), once the NSWindow exists)
+#else
+    setFlags(flags() | Qt::FramelessWindowHint);
+#endif
+    connect(this, &QWindow::windowStateChanged, this, [this](Qt::WindowState) {
+        emit windowChromeChanged();
+        updateWindowMask();
+    });
+    connect(this, &QWindow::widthChanged, this, [this](int) { updateWindowMask(); });
+    connect(this, &QWindow::heightChanged, this, [this](int) { updateWindowMask(); });
     setSurfaceType(render_backend == RenderBackend::Vulkan ? QWindow::VulkanSurface : QWindow::OpenGLSurface);
     qparams = {};
     qparams.drift_compensation = 1e-3;
@@ -5098,7 +5145,7 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
         if (settings->GetVulkanStartupPending()) {
             // The last launch closed before Vulkan showed a frame. That is how a crash inside the
             // Vulkan driver or a third-party Vulkan layer looks - but also a launch that was only
-            // cut short: killed, started in a remote desktop session, a power cut. Robz Play is
+            // cut short: killed, started in a remote desktop session, a power cut. Kadence is
             // meant to run on Vulkan (Robz Vision cannot capture OpenGL), so one such launch
             // moves only this one to OpenGL. A second one in a row keeps OpenGL, until the next
             // version tries Vulkan again.
@@ -5107,10 +5154,10 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             if (failures >= 2) {
                 settings->SetRenderBackend(RenderBackend::OpenGL);
                 settings->SetVulkanFallbackVersion(QStringLiteral(ROBZPLAY_VERSION));
-                fallbackToOpenGL(tr("Robz Play closed twice in a row while starting Vulkan, so it now uses OpenGL. "
+                fallbackToOpenGL(tr("Kadence closed twice in a row while starting Vulkan, so it now uses OpenGL. "
                                     "It tries Vulkan again after the next update; you can also switch back under Settings > Video > Renderer Backend."));
             } else {
-                fallbackToOpenGL(tr("Robz Play closed while starting Vulkan last time, so this launch uses OpenGL. "
+                fallbackToOpenGL(tr("Kadence closed while starting Vulkan last time, so this launch uses OpenGL. "
                                     "Vulkan is tried again next time."));
             }
             goto renderer_backend_ready;
@@ -5493,7 +5540,7 @@ renderer_backend_ready:
         }
     });
 
-    // Robz Play: frames per second reaching the renderer, for the on-screen FPS counter
+    // Kadence: frames per second reaching the renderer, for the on-screen FPS counter
     QTimer *display_fps_timer = new QTimer(this);
     display_fps_timer->setInterval(500);
     display_fps_timer->start();
@@ -5514,11 +5561,27 @@ renderer_backend_ready:
     this->renderparams_opts = pl_options_alloc(this->placebo_log);
     pl_options_reset(this->renderparams_opts, &pl_render_high_quality_params);
     this->renderparams_changed = true;
+    // HDR on an SDR monitor: libplacebo's default curve is a good one, put in one place so
+    // the switch in the settings can turn it off.
+    this->hdr_color_map_params = pl_color_map_high_quality_params;
+    this->hdr_color_map_params.tone_mapping_function = pl_find_tone_map_function("spline");
+    this->hdr_color_map_params.inverse_tone_mapping = false;
+    if (settings && !settings->GetLutPath().isEmpty()) {
+        QFile lut_file(settings->GetLutPath());
+        if (lut_file.open(QIODevice::ReadOnly)) {
+            const QByteArray lut_data = lut_file.readAll();
+            this->color_lut = pl_lut_parse_cube(this->placebo_log, lut_data.constData(), static_cast<size_t>(lut_data.size()));
+            if (this->color_lut)
+                qCInfo(chiakiGui) << "Colour LUT loaded:" << settings->GetLutPath();
+            else
+                qCWarning(chiakiGui) << "Stored colour LUT could not be read:" << settings->GetLutPath();
+        }
+    }
     this->fsr_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSR.glsl"));
     this->fsrcnnx_hook_8 = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSRCNNX_x2_8-0-4-1.glsl"));
     this->fsrcnnx_hook_16 = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSRCNNX_x2_16-0-4-1.glsl"));
     {
-        // Robz Play sharpening: the same shader at three strengths
+        // Kadence sharpening: the same shader at three strengths
         static const char *const strengths[3] = {"1.0", "2.0", "3.5"};
         QFile sharpen_file(QStringLiteral(":/shaders/robzplay_sharpen.glsl"));
         if (sharpen_file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -5604,6 +5667,56 @@ void QmlMainWindow::drainRenderThread()
 
     // Wait for queued render work to finish before tearing down libplacebo stuff which can cause crash on closing stream
     QMetaObject::invokeMethod(quick_render, []() {}, Qt::BlockingQueuedConnection);
+}
+
+void QmlMainWindow::applyMacTransparentTitlebar()
+{
+#if defined(Q_OS_MACOS)
+    // Keep the native titlebar (native corner radius, shadow, traffic lights and
+    // resize) but make it transparent with the content drawn full-size underneath:
+    // NSWindowStyleMaskFullSizeContentView + titlebarAppearsTransparent + hidden title.
+    if (!handle())
+        create();
+    // winId() is Qt's content view; the NSWindow is its -window
+    void *contentView = reinterpret_cast<void *>(winId());
+    if (!contentView)
+        return;
+    using IdFn = void *(*)(void *, SEL);
+    void *nsWin = reinterpret_cast<IdFn>(objc_msgSend)(contentView, sel_getUid("window"));
+    if (!nsWin)
+        return;
+    using IStyle = long (*)(void *, SEL);
+    using VStyle = void (*)(void *, SEL, long);
+    using VBool = void (*)(void *, SEL, signed char);
+    auto styleMask = reinterpret_cast<IStyle>(objc_msgSend)(nsWin, sel_getUid("styleMask"));
+    reinterpret_cast<VStyle>(objc_msgSend)(nsWin, sel_getUid("setStyleMask:"),
+                                            styleMask | (1L << 15)); // NSWindowStyleMaskFullSizeContentView
+    reinterpret_cast<VBool>(objc_msgSend)(nsWin, sel_getUid("setTitlebarAppearsTransparent:"), (signed char)1);
+    reinterpret_cast<VStyle>(objc_msgSend)(nsWin, sel_getUid("setTitleVisibility:"), 1); // NSWindowTitleHidden
+    reinterpret_cast<VBool>(objc_msgSend)(nsWin, sel_getUid("setMovableByWindowBackground:"), (signed char)1);
+#endif
+}
+
+void QmlMainWindow::updateWindowMask()
+{
+#if defined(Q_OS_MACOS)
+    setMask(QRegion());
+    return;
+#endif
+    // Frameless window with rounded corners (non-macOS). The mask is in device
+    // pixels, so the radius scales with the display's pixel ratio. Fullscreen
+    // windows are square, so the mask comes off there.
+    const int w = width();
+    const int h = height();
+    if (w <= 0 || h <= 0 || (windowState() & Qt::WindowFullScreen)) {
+        setMask(QRegion());
+        return;
+    }
+    const qreal dpr = devicePixelRatio() > 0 ? devicePixelRatio() : 1.0;
+    const qreal radius = 16.0 * dpr;
+    QPainterPath path;
+    path.addRoundedRect(QRectF(0, 0, w * dpr, h * dpr), radius, radius);
+    setMask(QRegion(path.toFillPolygon().toPolygon(), Qt::WindingFill));
 }
 
 void QmlMainWindow::normalTime()
@@ -6250,7 +6363,7 @@ void QmlMainWindow::createSwapchain()
             if (surface_renderable && failures >= 60 && failure_duration_us >= 3000000) {
                 handleVulkanRendererFallback(
                     tr("Vulkan renderer stalled"),
-                    tr("The Vulkan surface could not recover. Robz Play will relaunch with OpenGL for this run only."),
+                    tr("The Vulkan surface could not recover. Kadence will relaunch with OpenGL for this run only."),
                     tr("Vulkan surface creation failed repeatedly while the window was visible. OpenGL is being used for this launch only."));
             } else {
                 swapchain_recreate_pending.storeRelease(1);
@@ -6657,7 +6770,7 @@ void QmlMainWindow::handleVulkanDeviceLost(const QString &reason)
 {
     handleVulkanRendererFallback(
         tr("Vulkan device lost"),
-        tr("The Vulkan renderer stopped responding. Robz Play will relaunch with OpenGL for this run only.\n\nReason: %1").arg(reason),
+        tr("The Vulkan renderer stopped responding. Kadence will relaunch with OpenGL for this run only.\n\nReason: %1").arg(reason),
         tr("Vulkan device was lost. OpenGL is being used for this launch only. Reason: %1").arg(reason));
 }
 
@@ -6703,7 +6816,7 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
     }, Qt::QueuedConnection);
 }
 
-// Robz Play: how long drawing takes, for the [health] line of the session log (see
+// Kadence: how long drawing takes, for the [health] line of the session log (see
 // takeRenderHealth). A drawing pass far longer than usual is also written down the moment
 // it happens: next to the same kind of line from frame generation it shows whether the whole
 // graphics card stood still or only one of its users.
@@ -7037,6 +7150,16 @@ void QmlMainWindow::render()
     }
 
     struct pl_render_params params = *render_params;
+    if (settings) {
+        // HDR sources are tone mapped to the monitor (C3); SDR streams go through untouched.
+        if (settings->GetHdrToSdr())
+            params.color_map_params = &hdr_color_map_params;
+        // The colour look (C5): a 3D LUT applied in linear light after decoding.
+        if (color_lut) {
+            params.lut = color_lut;
+            params.lut_type = PL_LUT_NORMALIZED;
+        }
+    }
     params.frame_mixer = effectiveFrameMixerConfig(&params);
     const bool content_timed = params.frame_mixer == nullptr;
     const bool mixer_active = params.frame_mixer != nullptr;
@@ -7317,7 +7440,7 @@ void QmlMainWindow::render()
             if (surface_renderable && failures >= 60 && failure_duration_us >= 3000000) {
                 handleVulkanRendererFallback(
                     tr("Vulkan renderer stalled"),
-                    tr("The Vulkan swapchain could not recover. Robz Play will relaunch with OpenGL for this run only."),
+                    tr("The Vulkan swapchain could not recover. Kadence will relaunch with OpenGL for this run only."),
                     tr("Vulkan swapchain failed repeatedly while the window was visible. OpenGL is being used for this launch only."));
             } else {
                 swapchain_recreate_pending.storeRelease(1);
@@ -7848,7 +7971,7 @@ void QmlMainWindow::render()
                                                fsr_hook, fsrcnnx_hook_8, fsrcnnx_hook_16);
         }
     }
-    // Robz Play: picture enhancement hooks (upscaling -> CAS/Sharpen -> Vibrance/Clarity)
+    // Kadence: picture enhancement hooks (upscaling -> CAS/Sharpen -> Vibrance/Clarity)
     const int sharpen_level_now = sharpen_level.loadAcquire();
     const int enhance_mode_now = picture_enhance_mode.loadAcquire();
     const int vibrance_level_now = vibrance_level.loadAcquire();
@@ -8117,7 +8240,7 @@ bool QmlMainWindow::event(QEvent *event)
         QGuiApplication::sendEvent(quick_window, event);
         break;
     case QEvent::Wheel:
-        // Robz Play: the mouse wheel scrolls the interface (lists, settings, the log viewer)
+        // Kadence: the mouse wheel scrolls the interface (lists, settings, the log viewer)
         // like the other mouse events reach it; while the game has the input, it is not used
         if (session && !grab_input)
             return true;

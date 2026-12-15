@@ -18,6 +18,7 @@ class QmlSettings : public QObject
     Q_PROPERTY(bool logVerbose READ logVerbose WRITE setLogVerbose NOTIFY logVerboseChanged)
     Q_PROPERTY(bool logSanitize READ logSanitize WRITE setLogSanitize NOTIFY logSanitizeChanged)
     Q_PROPERTY(bool vSyncEnabled READ vSyncEnabled WRITE setVSyncEnabled NOTIFY vSyncEnabledChanged)
+    Q_PROPERTY(bool lowLatencyMode READ lowLatencyMode WRITE setLowLatencyMode NOTIFY lowLatencyModeChanged)
     Q_PROPERTY(int rumbleHapticsIntensity READ rumbleHapticsIntensity WRITE setRumbleHapticsIntensity NOTIFY rumbleHapticsIntensityChanged)
 #ifdef CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
     Q_PROPERTY(bool steamDeckHaptics READ steamDeckHaptics WRITE setSteamDeckHaptics NOTIFY steamDeckHapticsChanged)
@@ -38,6 +39,7 @@ class QmlSettings : public QObject
     Q_PROPERTY(int vibranceLevel READ vibranceLevel WRITE setVibranceLevel NOTIFY vibranceLevelChanged)
     Q_PROPERTY(bool debandQuickEnabled READ debandQuickEnabled WRITE setDebandQuickEnabled NOTIFY debandQuickEnabledChanged)
     Q_PROPERTY(int superResolution READ superResolution WRITE setSuperResolution NOTIFY superResolutionChanged)
+    Q_PROPERTY(QString superResModel READ superResModel WRITE setSuperResModel NOTIFY superResModelChanged)
     Q_PROPERTY(bool macAwdlGuardEnabled READ macAwdlGuardEnabled WRITE setMacAwdlGuardEnabled NOTIFY macAwdlGuardEnabledChanged)
     Q_PROPERTY(QString macVulkanDriver READ macVulkanDriver WRITE setMacVulkanDriver NOTIFY macVulkanDriverChanged)
     Q_PROPERTY(bool moltenVkArgBuffers READ moltenVkArgBuffers WRITE setMoltenVkArgBuffers NOTIFY moltenVkArgBuffersChanged)
@@ -45,10 +47,22 @@ class QmlSettings : public QObject
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
     Q_PROPERTY(bool communityJoined READ communityJoined WRITE setCommunityJoined NOTIFY communityJoinedChanged)
     Q_PROPERTY(int frameGenTargetFps READ frameGenTargetFps WRITE setFrameGenTargetFps NOTIFY frameGenTargetFpsChanged)
+    // 0 follows the monitor's refresh rate (A4)
+    Q_PROPERTY(int frameGenTargetFpsRaw READ frameGenTargetFpsRaw WRITE setFrameGenTargetFpsRaw NOTIFY frameGenTargetFpsChanged)
     Q_PROPERTY(bool frameGenProtectStatic READ frameGenProtectStatic WRITE setFrameGenProtectStatic NOTIFY frameGenProtectStaticChanged)
+    Q_PROPERTY(bool frameGenDampFlicker READ frameGenDampFlicker WRITE setFrameGenDampFlicker NOTIFY frameGenDampFlickerChanged)
     Q_PROPERTY(bool frameGenCompare READ frameGenCompare WRITE setFrameGenCompare NOTIFY frameGenCompareChanged)
     Q_PROPERTY(int frameGenFlowDivisor READ frameGenFlowDivisor WRITE setFrameGenFlowDivisor NOTIFY frameGenFlowDivisorChanged)
     Q_PROPERTY(bool frameGenAutoScale READ frameGenAutoScale WRITE setFrameGenAutoScale NOTIFY frameGenAutoScaleChanged)
+    Q_PROPERTY(QString frameGenModel READ frameGenModel WRITE setFrameGenModel NOTIFY frameGenModelChanged)
+    Q_PROPERTY(bool frameGenDipSmoothing READ frameGenDipSmoothing WRITE setFrameGenDipSmoothing NOTIFY frameGenDipSmoothingChanged)
+    Q_PROPERTY(bool frameGenForce30Fps READ frameGenForce30Fps WRITE setFrameGenForce30Fps NOTIFY frameGenForce30FpsChanged)
+    Q_PROPERTY(bool frameGenTestMode READ frameGenTestMode WRITE setFrameGenTestMode NOTIFY frameGenTestModeChanged)
+    Q_PROPERTY(bool autoReconnect READ autoReconnect WRITE setAutoReconnect NOTIFY autoReconnectChanged)
+    Q_PROPERTY(bool hdrToSdr READ hdrToSdr WRITE setHdrToSdr NOTIFY hdrToSdrChanged)
+    Q_PROPERTY(QString lutPath READ lutPath WRITE setLutPath NOTIFY lutPathChanged)
+    Q_PROPERTY(bool lowBitrateWarning READ lowBitrateWarning WRITE setLowBitrateWarning NOTIFY lowBitrateWarningChanged)
+    Q_PROPERTY(bool streamReport READ streamReport WRITE setStreamReport NOTIFY streamReportChanged)
     Q_PROPERTY(bool translateEnabled READ translateEnabled WRITE setTranslateEnabled NOTIFY translateEnabledChanged)
     Q_PROPERTY(QString translateTarget READ translateTarget WRITE setTranslateTarget NOTIFY translateTargetChanged)
     Q_PROPERTY(QString translateSource READ translateSource WRITE setTranslateSource NOTIFY translateSourceChanged)
@@ -215,6 +229,8 @@ public:
     bool debandQuickEnabled() const;
     void setDebandQuickEnabled(bool enabled);
     int superResolution() const;
+    QString superResModel() const;
+    void setSuperResModel(const QString &model);
     void setSuperResolution(int mode);
     bool macAwdlGuardEnabled() const;
     void setMacAwdlGuardEnabled(bool enabled);
@@ -230,14 +246,36 @@ public:
     void setCommunityJoined(bool joined);
     int frameGenTargetFps() const;
     void setFrameGenTargetFps(int fps);
+    int frameGenTargetFpsRaw() const;
+    void setFrameGenTargetFpsRaw(int fps);
     bool frameGenProtectStatic() const;
+    bool frameGenDampFlicker() const;
     bool frameGenCompare() const;
     void setFrameGenCompare(bool enabled);
     void setFrameGenProtectStatic(bool enabled);
+    void setFrameGenDampFlicker(bool enabled);
     int frameGenFlowDivisor() const;
     void setFrameGenFlowDivisor(int divisor);
     bool frameGenAutoScale() const;
+    QString frameGenModel() const;
+    void setFrameGenModel(const QString &name);
     void setFrameGenAutoScale(bool enabled);
+    bool frameGenDipSmoothing() const;
+    void setFrameGenDipSmoothing(bool enabled);
+    bool frameGenForce30Fps() const;
+    void setFrameGenForce30Fps(bool enabled);
+    bool frameGenTestMode() const;
+    void setFrameGenTestMode(bool enabled);
+    bool autoReconnect() const;
+    void setAutoReconnect(bool enabled);
+    bool hdrToSdr() const;
+    void setHdrToSdr(bool enabled);
+    QString lutPath() const;
+    void setLutPath(const QString &path);
+    bool lowBitrateWarning() const;
+    void setLowBitrateWarning(bool enabled);
+    bool streamReport() const;
+    void setStreamReport(bool enabled);
     bool translateEnabled() const;
     void setTranslateEnabled(bool enabled);
     QString translateTarget() const;
@@ -274,6 +312,9 @@ public:
     void setLogSanitize(bool enabled);
     bool vSyncEnabled() const;
     void setVSyncEnabled(bool enabled);
+
+    bool lowLatencyMode() const;
+    void setLowLatencyMode(bool enabled);
 
     int rumbleHapticsIntensity() const;
     void setRumbleHapticsIntensity(int intensity);
@@ -672,6 +713,10 @@ public:
     // Tani.bat beside the executable: writes robzplay-tani.txt to the desktop
     Q_INVOKABLE bool diagnosticsAvailable() const;
     Q_INVOKABLE void runDiagnostics() const;
+    // First start (E4): what suits this Mac, and applying it. A suggestion, never a silent
+    // change: the button says what it will do.
+    Q_INVOKABLE QString recommendedSettingsText() const;
+    Q_INVOKABLE void applyRecommendedSettings();
     QStringList availableDecoders() const;
     QStringList availableAudioOutDevices() const;
     QStringList availableAudioInDevices() const;
@@ -702,6 +747,7 @@ signals:
     void logVerboseChanged();
     void logSanitizeChanged();
     void vSyncEnabledChanged();
+    void lowLatencyModeChanged();
     void rumbleHapticsIntensityChanged();
     void buttonsByPositionChanged();
     void allowJoystickBackgroundEventsChanged();
@@ -729,6 +775,7 @@ signals:
     void vibranceLevelChanged();
     void debandQuickEnabledChanged();
     void superResolutionChanged();
+    void superResModelChanged();
     void macAwdlGuardEnabledChanged();
     void macVulkanDriverChanged();
     void moltenVkArgBuffersChanged();
@@ -736,9 +783,19 @@ signals:
     void communityJoinedChanged();
     void frameGenTargetFpsChanged();
     void frameGenProtectStaticChanged();
+    void frameGenDampFlickerChanged();
     void frameGenCompareChanged();
     void frameGenFlowDivisorChanged();
     void frameGenAutoScaleChanged();
+    void frameGenModelChanged();
+    void frameGenDipSmoothingChanged();
+    void frameGenForce30FpsChanged();
+    void frameGenTestModeChanged();
+    void autoReconnectChanged();
+    void hdrToSdrChanged();
+    void lutPathChanged();
+    void lowBitrateWarningChanged();
+    void streamReportChanged();
     void translateEnabledChanged();
     void translateTargetChanged();
     void translateSourceChanged();
@@ -873,4 +930,7 @@ private:
     Settings *settings = {};
     QStringList audio_in_devices;
     QStringList audio_out_devices;
+    // Screen translation is switched on by hand and is deliberately not saved: every start
+    // of the app begins with it off.
+    bool translate_enabled = false;
 };

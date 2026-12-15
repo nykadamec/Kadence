@@ -49,6 +49,21 @@ class FrameGenStage : public QObject
 	// The graphics card does not keep up with the motion detail chosen in the settings:
 	// generated frames are left out. The stage keeps the level; lowering it is up to the user.
 	Q_PROPERTY(bool detailTooHeavy READ detailTooHeavy NOTIFY statsChanged)
+	// 1% low: one in a hundred frames is on screen no longer than this (the frame rate made
+	// of the slowest 1 % of frame intervals of the last ten seconds). 0 until measured.
+	Q_PROPERTY(double lowOneFps READ lowOneFps NOTIFY statsChanged)
+	// The middle time a real frame takes from arriving decoded to being handed to the window,
+	// in milliseconds (what the stream check calls the picture's delay).
+	Q_PROPERTY(double outputLatencyMs READ outputLatencyMs NOTIFY statsChanged)
+	// True while dips below the game's frame rate are being smoothed (see setDipSmoothing).
+	Q_PROPERTY(bool dipping READ dipping NOTIFY statsChanged)
+	// Test mode (see setTestMode): every other frame of the stream is left out and generated
+	// again, and each generated frame is compared with the one it replaces.
+	Q_PROPERTY(bool testMode READ testMode NOTIFY stateChanged)
+	// What the test mode found so far: frames compared, their mean and worst PSNR in dB.
+	Q_PROPERTY(int testFrames READ testFrames NOTIFY statsChanged)
+	Q_PROPERTY(double testPsnr READ testPsnr NOTIFY statsChanged)
+	Q_PROPERTY(double testWorstPsnr READ testWorstPsnr NOTIFY statsChanged)
 
 public:
 	struct Config
@@ -63,12 +78,21 @@ public:
 		unsigned int target_fps = 60;
 		// Keep static picture elements (HUD text, map frame) from being dragged by scene motion.
 		bool protect_static = true;
+		// Damp the flicker of fine patterns in generated frames (A5, see robzfg).
+		bool damp_flicker = true;
 		unsigned int stream_fps = 60;
 		// AI super resolution runs on each real frame before frame generation.
 		bool superres_enabled = false;
 		QString superres_model_dir;
 		int superres_target_width = 0;
 		int superres_target_height = 0;
+		// Smooth dips below the game's frame rate (robzfg::OutputTimeline::setDipSmoothing).
+		bool smooth_dips = false;
+		// The game is locked at 30 fps: every other frame of the stream is a repeat, whatever
+		// the picture says. For when the automatic recognition misreads a dark or still scene.
+		bool force_30fps = false;
+		// Test mode (see the testMode property).
+		bool test_mode = false;
 	};
 
 	// Called for every frame that should be shown; takes ownership of the frame. Runs on the
@@ -108,7 +132,21 @@ public:
 	Q_INVOKABLE void setTargetFps(unsigned int fps) { requested_target_fps.store(fps >= 100 ? 120 : 60, std::memory_order_release); }
 	Q_INVOKABLE void setAutoScale(bool enabled) { requested_auto_scale.store(enabled ? 1 : 0, std::memory_order_release); }
 	Q_INVOKABLE void setProtectStatic(bool enabled) { requested_protect_static.store(enabled ? 1 : 0, std::memory_order_release); }
+	Q_INVOKABLE void setDampFlicker(bool enabled) { requested_damp_flicker.store(enabled ? 1 : 0, std::memory_order_release); }
 	Q_INVOKABLE void setEnabledLive(bool enabled) { requested_enabled.store(enabled ? 1 : 0, std::memory_order_release); }
+	// Changes the AI upscaling output size during a stream. 0 x 0 switches it off.
+	// The worker picks it up on its next iteration, like the other live controls.
+	Q_INVOKABLE void setSuperResTarget(int width, int height)
+	{
+		requested_sr_height.store(height, std::memory_order_release);
+		requested_sr_width.store(width, std::memory_order_release);
+	}
+	// Dip smoothing, the 30 fps lock and the test mode, changed while a stream runs. They
+	// take effect on the worker's next iteration, like the controls above. Turning the test
+	// mode on or off starts the pairs anew, so nothing is generated across the change.
+	Q_INVOKABLE void setDipSmoothing(bool enabled) { requested_dips.store(enabled ? 1 : 0, std::memory_order_release); }
+	Q_INVOKABLE void setForce30Fps(bool enabled) { requested_force30.store(enabled ? 1 : 0, std::memory_order_release); }
+	Q_INVOKABLE void setTestMode(bool enabled) { requested_test.store(enabled ? 1 : 0, std::memory_order_release); }
 
 	// What the stage did since the last call; the counters start over. Robz Play writes it to
 	// the log once a minute, so stutter nobody was watching can be read afterwards. Safe to
@@ -138,6 +176,16 @@ public:
 		int source_slots = 0;              // stream frames per new picture of the game (2: 30 fps)
 		// frames generated unseen, only to learn what a frame costs after one was left out
 		unsigned int probe_frames = 0;
+		// holes of three slots that got a picture in every slot (dip smoothing on)
+		unsigned int dips_smoothed = 0;
+		// the slowest 1 % of frame intervals of this minute, as a frame rate (0: not measured)
+		double low_one_fps = 0.0;
+		// real frames: middle time from arriving decoded to being handed to the window
+		double output_latency_ms = 0.0;
+		// time between two frames handed to the window: the longest of the minute, and how
+		// many were longer than two frame periods (a stutter)
+		double interval_max_ms = 0.0;
+		unsigned int stutters = 0;
 	};
 	Health takeHealth();
 
@@ -147,6 +195,13 @@ public:
 	double outputFps() const { return stat_output_fps.load(); }
 	double generateMs() const { return stat_generate_ms.load(); }
 	bool detailTooHeavy() const { return running.load() && config.enabled && health_too_heavy.load(); }
+	double lowOneFps() const { return stat_low_one_fps.load(); }
+	double outputLatencyMs() const { return stat_output_latency_ms.load(); }
+	bool dipping() const { return stat_dipping.load(); }
+	bool testMode() const { return config.test_mode; }
+	int testFrames() const { return (int)stat_test_frames.load(); }
+	double testPsnr() const { return stat_test_psnr.load(); }
+	double testWorstPsnr() const { return stat_test_worst.load(); }
 
 signals:
 	void stateChanged();
@@ -197,6 +252,8 @@ private:
 	void flushSchedule();
 	void setStatus(const std::string &text);
 	void publishStats();
+	// Every frame on its way to the window goes through this (see the lowOneFps property).
+	void notePresent(bool generated, uint64_t arrival_us);
 
 	Config config;
 	PresentFn present;
@@ -223,7 +280,33 @@ private:
 	std::atomic<int> requested_target_fps{0};
 	std::atomic<int> requested_auto_scale{-1};
 	std::atomic<int> requested_protect_static{-1};
+	std::atomic<int> requested_damp_flicker{-1};
 	std::atomic<int> requested_enabled{-1};
+	// -1 / -1 means no super resolution change requested
+	std::atomic<int> requested_sr_width{-1};
+	std::atomic<int> requested_sr_height{-1};
+	// -1 means no change requested
+	std::atomic<int> requested_dips{-1};
+	std::atomic<int> requested_force30{-1};
+	std::atomic<int> requested_test{-1};
+
+	// when the frames went to the window: the time from one to the next, for 1% low, and for
+	// real frames the time since they arrived decoded
+	struct Pace
+	{
+		std::mutex mutex;
+		std::deque<uint64_t> intervals; // the last PACE_KEEP, oldest first
+		uint64_t last_present_us = 0;
+		double latency_ms = 0.0;         // real frames, arrival to hand-over (a fast-up, slow-down average)
+		bool latency_valid = false;
+		uint64_t interval_max_us = 0;   // since the last takeHealth()
+		unsigned int stutters = 0;
+	};
+	static constexpr size_t PACE_KEEP = 1300;
+	static constexpr size_t PACE_WINDOW = 600; // about ten seconds at 60 fps
+	Pace pace;
+	// the target rate as it applies right now; the worker changes it, the presenter reads it
+	std::atomic<unsigned int> live_target_fps{60};
 
 	// comparison view (see setCompareSplit)
 	std::atomic<bool> compare_split{false};
@@ -282,6 +365,13 @@ private:
 	std::atomic<uint64_t> health_picture_late_us{0};
 	std::atomic<int> health_source_slots{0};
 	std::atomic<unsigned int> health_probes{0};
+	std::atomic<unsigned int> health_dips{0};
+	std::atomic<double> stat_low_one_fps{0.0};
+	std::atomic<double> stat_output_latency_ms{0.0};
+	std::atomic<bool> stat_dipping{false};
+	std::atomic<unsigned int> stat_test_frames{0};
+	std::atomic<double> stat_test_psnr{0.0};
+	std::atomic<double> stat_test_worst{0.0};
 	QTimer poll_timer;
 };
 

@@ -2,13 +2,18 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
-// Robz Play draws every check box of the app as an on/off switch. Behaviour, signals and
+import org.streetpea.chiaking
+
+// Kadence draws every check box of the app as an on/off switch. Behaviour, signals and
 // key handling are those of the plain check box.
 CheckBox {
     id: control
     property bool firstInFocusChain: false
     property bool lastInFocusChain: false
     property bool sendOutput: false
+    implicitHeight: 28
+    font.family: Theme.body
+    font.pixelSize: 14
 
     indicator: Rectangle {
         implicitWidth: 46
@@ -16,7 +21,9 @@ CheckBox {
         x: control.text ? (control.mirrored ? control.width - width - control.rightPadding : control.leftPadding) : control.leftPadding + (control.availableWidth - width) / 2
         y: control.topPadding + (control.availableHeight - height) / 2
         radius: height / 2
-        color: control.checked ? "#E4845E" : "#4E403A"
+        color: control.checked ? Theme.accent : Theme.panel2
+        border.width: control.checked ? 0 : 1
+        border.color: Theme.line
         opacity: control.enabled ? 1.0 : 0.45
         Behavior on color { ColorAnimation { duration: 120 } }
 
@@ -29,7 +36,7 @@ CheckBox {
             radius: height / 2
             color: "transparent"
             border.width: 2
-            border.color: "#FBF4EC"
+            border.color: Theme.txt
             visible: control.visualFocus
         }
 
@@ -39,7 +46,7 @@ CheckBox {
             radius: 10
             y: 3
             x: control.checked ? parent.width - width - 3 : 3
-            color: "#FBF4EC"
+            color: control.checked ? Theme.accentText : Theme.dim
             Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         }
     }

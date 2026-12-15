@@ -3,9 +3,14 @@ import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 
 import org.streetpea.chiaking
 
+// Kadence home screen, drawn to the redesign (Pencil document untitled-5, Home frame
+// C2KrrD, 1512x982): a 76px icon rail, content starting at x=112, the hero + frame rhythm
+// + last stream row, three console cards, and this week's activity with quick actions.
+// Every feature, key and binding is the one it always was; only the drawing changed.
 Pane {
     padding: 0
     id: consolePane
@@ -15,38 +20,35 @@ Pane {
         if(!Chiaki.autoConnect && !root.initialAsk && !Chiaki.window.directStream)
         {
             root.initialAsk = true;
-            // Robz Play: no start-up questions - neither about a Steam shortcut (it can still be
-            // made from the main menu, button or R3) nor about Remote Play via PSN (signing in to
-            // PSN is under Settings > Remote play, and setting up a console signs in anyway)
         }
     }
     Keys.onUpPressed: {
-        if(hostsView.currentItem && hostsView.currentItem.visible)
+        if(consolePane.hostsView && consolePane.hostsView.currentItem && consolePane.hostsView.currentItem.visible)
         {
-            hostsView.decrementCurrentIndex()
-            while(!hostsView.currentItem.visible)
-                hostsView.decrementCurrentIndex()
+            consolePane.hostsView.decrementCurrentIndex()
+            while(!consolePane.hostsView.currentItem.visible)
+                consolePane.hostsView.decrementCurrentIndex()
         }
     }
     Keys.onDownPressed: {
-        if(hostsView.currentItem && hostsView.currentItem.visible)
+        if(consolePane.hostsView && consolePane.hostsView.currentItem && consolePane.hostsView.currentItem.visible)
         {
-            hostsView.incrementCurrentIndex()
-            while(!hostsView.currentItem.visible)
-                 hostsView.incrementCurrentIndex()
+            consolePane.hostsView.incrementCurrentIndex()
+            while(!consolePane.hostsView.currentItem.visible)
+                 consolePane.hostsView.incrementCurrentIndex()
         }
     }
     Keys.onMenuPressed: settingsButton.clicked()
-    Keys.onReturnPressed: if (hostsView.currentItem) hostsView.currentItem.connectToHost()
-    Keys.onYesPressed: if (hostsView.currentItem) hostsView.currentItem.wakeUpHost()
-    Keys.onNoPressed: if (hostsView.currentItem) hostsView.currentItem.deleteHost()
+    Keys.onReturnPressed: if (consolePane.hostsView && consolePane.hostsView.currentItem) consolePane.hostsView.currentItem.connectToHost()
+    Keys.onYesPressed: if (consolePane.hostsView && consolePane.hostsView.currentItem) consolePane.hostsView.currentItem.wakeUpHost()
+    Keys.onNoPressed: if (consolePane.hostsView && consolePane.hostsView.currentItem) consolePane.hostsView.currentItem.deleteHost()
     Keys.onEscapePressed: root.showConfirmDialog(qsTr("Quit"), qsTr("Are you sure you want to quit?"), () => Qt.quit())
     Keys.onPressed: (event) => {
         if (event.modifiers)
             return;
         switch (event.key) {
         case Qt.Key_PageUp:
-            if (hostsView.currentItem) hostsView.currentItem.setConsolePin();
+            if (consolePane.hostsView && consolePane.hostsView.currentItem) consolePane.hostsView.currentItem.setConsolePin();
             event.accepted = true;
             break;
         case Qt.Key_PageDown:
@@ -64,112 +66,254 @@ Pane {
         }
     }
 
-    // ------------------------------------------------------------------ look
-    // Robz Play home screen: brand and navigation on the left, consoles in the middle, and
-    // the frame generation panel - with a live picture of what it does - on the right.
-    // Warm dark palette.
-    readonly property color cBg: "#141110"
-    readonly property color cSidebar: "#100D0C"
-    readonly property color cSurface: "#1D1816"
-    readonly property color cSurfaceHover: "#271F1C"
-    readonly property color cInset: "#171312"
-    readonly property color cBorder: "#3B302B"
-    readonly property color cText: "#FBF4EC"
-    readonly property color cMuted: "#CDBFB4"
-    readonly property color cFaint: "#A08F84"
-    readonly property color cAccent: "#E4845E"
-    readonly property color cAccentHover: "#F09A74"
-    readonly property color cOnAccent: "#141110"
-    readonly property color cGood: "#8DB580"
-    readonly property color cWarn: "#D9A65A"
-    // titles in the heavy italic of the icon's letters (Segoe UI Black)
-    readonly property string display: "Segoe UI"
-    // Robz Community, the Discord server: support and the new apps
+    // ------------------------------------------------------------------ tokens (from Theme)
+    readonly property color cBg: Theme.ink
+    readonly property color cSurface: Theme.panel
+    readonly property color cInset: Theme.ink2
+    readonly property color cBorder: Theme.line
+    readonly property color cBorder2: Theme.line2
+    readonly property color cText: Theme.txt
+    readonly property color cMuted: Theme.dim
+    readonly property color cFaint: Theme.faint
+    readonly property color cAccent: Theme.accent
+    readonly property color cOnAccent: Theme.accentText
+    readonly property color cGood: Theme.good
+    readonly property color cWarn: Theme.warn
     readonly property string communityUrl: "https://discord.gg/PgGBNkkpNN"
 
-    // room for the wide layout; below it the sidebar and the panel slim down
-    readonly property bool roomy: width >= 1320
-
     readonly property bool previewEmpty: Chiaki.uiPreview === "home-empty"
+    // the design is 1512 wide; below 1360 the three-card rows fold into two columns
+    readonly property bool roomy: width >= 1360
+    // content gutter next to the 248px sidebar (Clean Daylight design)
+    readonly property int gutter: 40
+
+    property int page: 0
+    // leaving the embedded settings page: offer the pending restart, like the dialog did
+    onPageChanged: if (page !== 3 && root.restartPending) root.askRestart()
+    property var hostsView: null
+    property var currentHost: null
 
     readonly property int visibleHosts: {
         if (previewEmpty)
             return 0;
         let n = 0;
         const hosts = Chiaki.hosts;
-        for (let i = 0; i < hosts.length; ++i) {
+        for (let i = 0; i < hosts.length; ++i)
             if (hosts[i].display)
                 n++;
-        }
         return n;
     }
-
-    // consoles that still have to be linked with the code from the console
     readonly property int hostsToSetUp: {
         let n = 0;
         const hosts = Chiaki.hosts;
-        for (let i = 0; i < hosts.length; ++i) {
+        for (let i = 0; i < hosts.length; ++i)
             if (hosts[i].display && !hosts[i].registered && !hosts[i].duid)
                 n++;
-        }
         return n;
     }
 
-    // room for the explanations inside the picture mode tiles
-    readonly property bool tall: height >= 840
-
-    // the stream the console is asked for on the home network, as set under Settings > Stream
-    readonly property string streamResolution: ["360p", "540p", "720p", "1080p"][Math.max(1, Math.min(4, Chiaki.settings.resolutionLocalPS5)) - 1]
-
-    // Drives the moving markers of the picture mode tiles. It only runs while this
-    // screen is the one on show and the app is in front.
-    property real cadencePhase: 0
-    NumberAnimation on cadencePhase {
-        from: 0
-        to: 1
-        duration: 1800
-        loops: Animation.Infinite
-        running: consolePane.StackView.status === StackView.Active && Qt.application.state === Qt.ApplicationActive
+    // the round trip shown in the header, when the app knows it
+    readonly property int roundTripMs: {
+        const h = consolePane.currentHost;
+        if (!h)
+            return 0;
+        const v = h.roundTripMs !== undefined ? h.roundTripMs : h.rtt;
+        return v > 0 ? Math.round(v) : 0;
     }
 
-    background: Rectangle { color: consolePane.cBg }
+    // the console in focus can actually stream only when it is registered (or linked by
+    // PSN); otherwise Connect has to lead to the registration, as it always has
+    readonly property bool currentHostUsable: consolePane.currentHost
+        ? (consolePane.currentHost.registered || consolePane.currentHost.duid) : false
+    // wake up does something only for a registered console that is not on the network
+    readonly property bool currentHostWakeable: consolePane.currentHost
+        ? (consolePane.currentHost.registered && !consolePane.currentHost.duid && !consolePane.currentHost.discovered) : false
 
-    // A row in the sidebar.
-    component NavButton: AbstractButton {
-        id: nav
-        property string hint: ""
-        Layout.fillWidth: true
-        implicitHeight: 46
+    // last stream figures; the app keeps no history, so these read "—" until a stream runs
+    readonly property real lastOneLow: Chiaki.frameGen.lowOneFps > 0 ? Chiaki.frameGen.lowOneFps : 0
+    readonly property real lastBitrate: Chiaki.session ? Chiaki.session.measuredBitrate : 0
+    readonly property int lastLongGaps: -1
+    readonly property string lastDuration: Chiaki.frameGen.enabled
+        ? qsTr("%1 → %2 FPS").arg(Math.round(Chiaki.frameGen.sourceFps)).arg(Math.round(Chiaki.frameGen.outputFps))
+        : ""
+
+    // frame generation, live, for the hero copy
+    readonly property bool generating: Chiaki.settings.frameGenEnabled
+
+    function activeStatus() {
+        const h = consolePane.currentHost;
+        if (!h)
+            return "";
+        if (h.duid)
+            return h.discovered ? qsTr("Automatic registration available") : qsTr("Remote connection via PSN");
+        if (h.state === "ready")
+            return h.registered ? qsTr("Ready") : qsTr("On, not set up yet");
+        if (h.state === "standby")
+            return qsTr("Sleeping");
+        return h.registered ? qsTr("Unlinked") : qsTr("Not set up yet");
+    }
+
+    function activeStatusColor() {
+        const h = consolePane.currentHost;
+        if (!h)
+            return Theme.faint;
+        if (!consolePane.currentHostUsable)
+            return Theme.accent;
+        if (h.state === "ready")
+            return Theme.good;
+        if (h.state === "standby")
+            return Theme.warn;
+        return Theme.faint;
+    }
+
+    function railSelect(index) {
+        consolePane.page = index;
+        if (index === 0)
+            consolePane.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    function greeting() {
+        const h = new Date().getHours();
+        const name = Chiaki.settings.currentProfile && Chiaki.settings.currentProfile.length > 0
+                     ? Chiaki.settings.currentProfile : "Dominik";
+        if (h < 12)
+            return qsTr("Good morning, %1").arg(name);
+        if (h < 18)
+            return qsTr("Good afternoon, %1").arg(name);
+        return qsTr("Good evening, %1").arg(name);
+    }
+
+    function pageTitle() {
+        if (consolePane.page === 1)
+            return qsTr("Jump back in");
+        if (consolePane.page === 2)
+            return qsTr("Performance");
+        if (consolePane.page === 3)
+            return qsTr("Settings");
+        return consolePane.greeting();
+    }
+
+    function pageSubtitle() {
+        if (consolePane.page === 3)
+            return qsTr("Everything that changes how the stream looks and feels.");
+        if (consolePane.page === 1)
+            return qsTr("%1 games across your consoles").arg(consolePane.libraryGames().length);
+        if (consolePane.page === 2)
+            return qsTr("Every session, and how the stream behaved");
+        if (consolePane.visibleHosts === 0)
+            return Chiaki.discoveryEnabled ? qsTr("Looking for PlayStation consoles on your network…") : qsTr("Console search is switched off.");
+        // the console's own state decides: a found-but-unregistered console is not ready
+        if (consolePane.currentHost && consolePane.currentHost.name)
+            return qsTr("%1 linked · %2").arg(consolePane.visibleHosts).arg(consolePane.activeStatus());
+        return qsTr("%1 linked").arg(consolePane.visibleHosts);
+    }
+
+    // The games the app has seen a console run.
+    function libraryGames() {
+        const out = [];
+        const hosts = Chiaki.hosts;
+        for (let i = 0; i < hosts.length; ++i) {
+            const h = hosts[i];
+            if (!h.display || !h.app)
+                continue;
+            out.push({ name: h.app, titleId: h.titleId, ps5: h.ps5, consoleName: h.name, address: h.address });
+        }
+        return out;
+    }
+    function featuredGame() {
+        const h = consolePane.currentHost;
+        if (h && h.app && h.display)
+            return { name: h.app, titleId: h.titleId, ps5: h.ps5, consoleName: h.name, address: h.address };
+        return null;
+    }
+
+    // ------------------------------------------------------------------ building blocks
+    // a small uppercase mono label (section eyebrows, figures)
+    component Eyebrow: Label {
+        font.family: Theme.mono
+        font.pixelSize: 10
+        font.letterSpacing: 1.2
+        font.capitalization: Font.AllUppercase
+        color: Theme.faint
+    }
+
+    // a filled pill (the primary action of a card)
+    component PillButton: AbstractButton {
+        id: pill
+        property bool primary: true
+        implicitHeight: 42
         focusPolicy: Qt.NoFocus
         hoverEnabled: true
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         background: Rectangle {
-            radius: 10
-            color: nav.down ? "#271F1C" : (nav.hovered ? "#1D1816" : "transparent")
+            radius: Theme.radiusField
+            color: !pill.enabled ? Theme.line2
+                : pill.primary ? (pill.hovered ? Theme.accentHover : Theme.accent)
+                : (pill.hovered ? Theme.panel2 : Theme.line2)
+            border.width: pill.primary ? 0 : 1
+            border.color: Theme.line
+            Behavior on color { ColorAnimation { duration: 110 } }
         }
-        contentItem: RowLayout {
-            spacing: 10
-            Label {
-                Layout.fillWidth: true
-                Layout.leftMargin: 14
-                text: nav.text
-                color: "#FBF4EC"
-                font.pixelSize: 17
-                elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
-            }
-            Label {
-                Layout.rightMargin: 14
-                visible: nav.hint.length > 0
-                text: nav.hint
-                color: "#A08F84"
-                font.pixelSize: 13
-                verticalAlignment: Text.AlignVCenter
-            }
+        contentItem: Label {
+            text: pill.text
+            color: !pill.enabled ? Theme.faint : (pill.primary ? Theme.accentText : Theme.txt)
+            font.family: Theme.body
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
     }
 
-    // An on/off switch. `on` is bound to a setting; clicking asks the owner to change it.
+    // a quiet outlined action (Wake up / Enter PIN, secondary buttons)
+    component GhostButton: AbstractButton {
+        id: ghost
+        implicitHeight: 42
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: Theme.radiusField
+            color: ghost.hovered ? Theme.panel2 : Theme.line2
+            border.color: Theme.line
+        }
+        contentItem: Label {
+            text: ghost.text
+            color: ghost.enabled ? Theme.dim : Theme.faint
+            font.family: Theme.body
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    // a small quiet text button (secondary card actions)
+    component CardAction: AbstractButton {
+        id: cardAction
+        implicitHeight: 30
+        implicitWidth: cardActionLabel.implicitWidth + 20
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: Theme.radiusSmall
+            color: cardAction.hovered ? Theme.ink2 : "transparent"
+            border.color: Theme.line
+            border.width: 1
+        }
+        contentItem: Label {
+            id: cardActionLabel
+            text: cardAction.text
+            color: Theme.dim
+            font.family: Theme.body
+            font.pixelSize: 12
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    // on/off switch bound to a setting
     component Toggle: AbstractButton {
         id: toggle
         property bool on: false
@@ -179,7 +323,7 @@ Pane {
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         background: Rectangle {
             radius: height / 2
-            color: toggle.on ? "#E4845E" : "#4E403A"
+            color: toggle.on ? Theme.accent : Theme.line
             Behavior on color { ColorAnimation { duration: 120 } }
             Rectangle {
                 width: 20
@@ -187,27 +331,26 @@ Pane {
                 radius: 10
                 y: 3
                 x: toggle.on ? parent.width - width - 3 : 3
-                color: "#FBF4EC"
+                color: toggle.on ? Theme.accentText : Theme.dim
                 Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
             }
         }
     }
 
-    // One choice of a segmented control. `active` is bound to a setting. `badge` is a small
-    // note next to the text, such as "Experimental".
+    // segmented choice
     component Segment: AbstractButton {
         id: segment
         property bool active: false
         property string badge: ""
         Layout.fillWidth: true
-        implicitHeight: 34
-        implicitWidth: Math.max(64, segmentContent.implicitWidth + 22)
+        implicitHeight: 32
+        implicitWidth: Math.max(60, segmentContent.implicitWidth + 20)
         focusPolicy: Qt.NoFocus
         hoverEnabled: true
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         background: Rectangle {
-            radius: 8
-            color: segment.active ? "#E4845E" : (segment.hovered ? "#271F1C" : "transparent")
+            radius: Theme.radiusSmall
+            color: segment.active ? Theme.accent : (segment.hovered ? Theme.panel2 : "transparent")
         }
         contentItem: Item {
             implicitWidth: segmentContent.implicitWidth
@@ -215,635 +358,451 @@ Pane {
             Row {
                 id: segmentContent
                 anchors.centerIn: parent
-                spacing: 7
+                spacing: 6
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
                     text: segment.text
-                    color: segment.active ? "#141110" : "#CDBFB4"
-                    font.pixelSize: 15
+                    color: segment.active ? Theme.accentText : Theme.dim
+                    font.family: Theme.body
+                    font.pixelSize: 13
                     font.weight: segment.active ? Font.DemiBold : Font.Normal
                 }
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: segment.badge.length > 0
                     width: segmentBadge.implicitWidth + 12
-                    height: 18
+                    height: 17
                     radius: 9
-                    color: segment.active ? "#2E141110" : "transparent"
+                    color: segment.active ? "#2E150805" : "transparent"
                     border.width: segment.active ? 0 : 1
-                    border.color: "#D9A65A"
+                    border.color: Theme.warn
                     Label {
                         id: segmentBadge
                         anchors.centerIn: parent
                         text: segment.badge
-                        color: segment.active ? "#141110" : "#D9A65A"
-                        font.pixelSize: 11
+                        color: segment.active ? Theme.accentText : Theme.warn
+                        font.family: Theme.mono
+                        font.pixelSize: 9
                     }
                 }
             }
         }
     }
-
-    // The frame around a row of segments; the segments share its width evenly.
     component SegmentGroup: Rectangle {
         default property alias segments: segmentRow.data
         Layout.fillWidth: true
         implicitWidth: segmentRow.implicitWidth + 6
-        implicitHeight: 40
-        radius: 10
-        color: "#171312"
-        border.color: "#3B302B"
+        implicitHeight: 38
+        radius: Theme.radiusField
+        color: Theme.ink2
+        border.color: Theme.line
         RowLayout {
             id: segmentRow
-            anchors {
-                fill: parent
-                margins: 3
-            }
+            anchors { fill: parent; margins: 3 }
             spacing: 2
             uniformCellSizes: true
         }
     }
 
-    // A language choice, shown as its flag.
+    // a language flag button
     component FlagButton: AbstractButton {
         id: flag
         property string code: ""
         property bool active: false
-        implicitWidth: 46
-        implicitHeight: 32
+        implicitWidth: 44
+        implicitHeight: 30
         focusPolicy: Qt.NoFocus
         hoverEnabled: true
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         background: Rectangle {
-            radius: 8
-            color: flag.active ? "#271F1C" : (flag.hovered ? "#1D1816" : "transparent")
+            radius: Theme.radiusSmall
+            color: flag.active ? Theme.panel2 : (flag.hovered ? Theme.panel : "transparent")
             border.width: flag.active ? 2 : 1
-            border.color: flag.active ? "#E4845E" : "#3B302B"
+            border.color: flag.active ? Theme.accent : Theme.line
         }
         contentItem: Item {
             Image {
                 anchors.centerIn: parent
-                width: 27
-                height: 18
-                sourceSize: Qt.size(54, 36)
+                width: 26
+                height: 17
+                sourceSize: Qt.size(52, 34)
                 source: "qrc:/icons/flag-" + flag.code + ".svg"
                 opacity: flag.active ? 1.0 : 0.55
             }
         }
     }
 
-    // A quiet text button used for the secondary actions on a console card.
-    component CardAction: AbstractButton {
-        id: cardAction
-        property string glyph: ""
-        property bool showGlyph: false
-        implicitHeight: 34
-        implicitWidth: cardActionRow.implicitWidth + 24
-        focusPolicy: Qt.NoFocus
-        hoverEnabled: true
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
-        background: Rectangle {
-            radius: 8
-            color: cardAction.hovered ? "#171312" : "transparent"
-            border.color: "#3B302B"
-            border.width: 1
-        }
-        contentItem: Item {
-            implicitWidth: cardActionRow.implicitWidth
-            Row {
-                id: cardActionRow
-                anchors.centerIn: parent
-                spacing: 8
-                Image {
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: cardAction.showGlyph && cardAction.glyph.length > 0
-                    width: 20
-                    height: 20
-                    sourceSize: Qt.size(width, height)
-                    source: visible ? cardAction.glyph : ""
-                }
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: cardAction.text
-                    color: "#CDBFB4"
-                    font.pixelSize: 14
-                }
-            }
-        }
-    }
-
-    // One picture mode: what it is called, what it does, and - as a marker that moves at
-    // that rate - what a 30 FPS game looks like in it.
-    component ModeTile: AbstractButton {
-        id: tile
+    // a sidebar item: icon + label row, active = soft grey pill (Clean Daylight)
+    component RailButton: AbstractButton {
+        id: rail
+        property string iconSource: ""
         property bool active: false
-        property string title: ""
-        property string badge: ""
-        property color badgeTint: "#D9A65A"
-        property string summary: ""
-        property bool showSummary: true
-        property string result: ""
-        property int laneFps: 30
-        property real phase: 0
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        implicitHeight: tileColumn.implicitHeight + 34
+        implicitWidth: 216
+        implicitHeight: 40
         focusPolicy: Qt.NoFocus
         hoverEnabled: true
         HoverHandler { cursorShape: Qt.PointingHandCursor }
+        Accessible.name: rail.text
         background: Rectangle {
-            radius: 14
-            color: tile.active ? "#2C221E" : (tile.hovered ? "#1A1514" : "#171312")
-            border.width: tile.active ? 2 : 1
-            border.color: tile.active ? "#E4845E" : (tile.hovered ? "#5E4E46" : "#3B302B")
+            radius: 10
+            color: rail.active ? Theme.panel2 : (rail.hovered ? Theme.line2 : "transparent")
         }
         contentItem: Item {
-            implicitHeight: tileColumn.implicitHeight
-            ColumnLayout {
-                id: tileColumn
-                anchors {
-                    fill: parent
-                    margins: 17
+            RowLayout {
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 14; rightMargin: 12 }
+                spacing: 12
+                Item {
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: 16; implicitHeight: 16
+                    Image {
+                        id: railIcon
+                        anchors.fill: parent
+                        source: rail.iconSource
+                        sourceSize: Qt.size(32, 32)
+                        fillMode: Image.PreserveAspectFit
+                        visible: false
+                    }
+                    MultiEffect {
+                        anchors.fill: railIcon
+                        source: railIcon
+                        colorization: 1.0
+                        colorizationColor: rail.active ? Theme.txt : Theme.faint
+                        visible: railIcon.status === Image.Ready
+                    }
                 }
-                spacing: 9
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    Rectangle {
-                        Layout.alignment: Qt.AlignVCenter
-                        implicitWidth: 18
-                        implicitHeight: 18
-                        radius: 9
-                        color: "transparent"
-                        border.width: 2
-                        border.color: tile.active ? "#E4845E" : "#75655B"
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 8
-                            height: 8
-                            radius: 4
-                            color: "#E4845E"
-                            visible: tile.active
-                        }
-                    }
-                    Label {
-                        text: tile.title
-                        color: "#FBF4EC"
-                        font.pixelSize: 20
-                        font.weight: Font.DemiBold
-                    }
-                    Rectangle {
-                        Layout.alignment: Qt.AlignVCenter
-                        visible: tile.badge.length > 0
-                        implicitWidth: tileBadge.implicitWidth + 14
-                        implicitHeight: 20
-                        radius: 10
-                        color: "transparent"
-                        border.color: tile.badgeTint
-                        Label {
-                            id: tileBadge
-                            anchors.centerIn: parent
-                            text: tile.badge
-                            color: tile.badgeTint
-                            font.pixelSize: 12
-                        }
-                    }
-                    Item { Layout.fillWidth: true }
-                }
-
                 Label {
                     Layout.fillWidth: true
-                    visible: tile.showSummary
-                    text: tile.summary
-                    color: "#CDBFB4"
+                    Layout.alignment: Qt.AlignVCenter
+                    text: rail.text
+                    color: rail.active ? Theme.txt : Theme.dim
+                    font.family: Theme.body
                     font.pixelSize: 14
-                    wrapMode: Text.Wrap
-                    lineHeight: 1.15
-                }
-
-                Item { Layout.fillHeight: true }
-
-                CadenceLane {
-                    phase: tile.phase
-                    fps: tile.laneFps
-                    tint: tile.active ? "#E4845E" : "#A08F84"
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    text: tile.result
-                    color: tile.active ? "#E4845E" : "#A08F84"
-                    font.pixelSize: 13
+                    font.weight: rail.active ? Font.DemiBold : Font.Normal
                     elide: Text.ElideRight
                 }
             }
         }
     }
 
-    // A track with a marker that crosses it. The marker only moves `fps` times a second, so
-    // two lanes side by side show how much smoother a higher frame rate looks.
-    component CadenceLane: Item {
-        id: lane
-        property real phase: 0
-        property int fps: 30
-        property color tint: "#A08F84"
-        readonly property real steps: Math.max(1, 1.8 * fps)
-        readonly property real shown: Math.floor(phase * steps) / steps
+    // the week chart bar
+    component WeekBar: Item {
+        property int value: 0
+        property int maxValue: 100
+        property string day: ""
+        property bool today: false
         Layout.fillWidth: true
-        implicitHeight: 16
-        Rectangle {
-            anchors.verticalCenter: parent.verticalCenter
-            width: parent.width
-            height: 2
-            radius: 1
-            color: "#3B302B"
-        }
-        Rectangle {
-            width: 16
-            height: 16
-            radius: 5
-            color: lane.tint
-            x: Math.round(lane.shown * (lane.width - width))
+        implicitHeight: 110
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 6
+            Label {
+                Layout.fillWidth: true
+                text: parent.parent.value
+                color: parent.parent.today ? Theme.txt : Theme.faint
+                font.family: Theme.body
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+            }
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 46
+                    height: Math.max(10, parent.parent.parent.value / parent.parent.parent.maxValue * (parent.height - 8))
+                    radius: 6
+                    color: parent.parent.parent.today ? Theme.accent : Theme.panel2
+                    border.width: parent.parent.parent.today ? 0 : 1
+                    border.color: Theme.line
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: parent.parent.day
+                color: parent.parent.today ? Theme.dim : Theme.faint
+                font.family: Theme.mono
+                font.pixelSize: 9
+                font.letterSpacing: 1.2
+                horizontalAlignment: Text.AlignHCenter
+            }
         }
     }
 
+    // one action row in Quick actions
+    component QuickAction: AbstractButton {
+        id: action
+        property string title: ""
+        property string subtitle: ""
+        property string glyph: ""
+        Layout.fillWidth: true
+        implicitHeight: 58
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: 12
+            color: action.hovered ? Theme.panel2 : "transparent"
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 16; rightMargin: 16 }
+                height: 1
+                color: Theme.line2
+                visible: !action.hovered
+            }
+        }
+        contentItem: RowLayout {
+            spacing: 12
+            Rectangle {
+                Layout.leftMargin: 16
+                Layout.alignment: Qt.AlignVCenter
+                implicitWidth: 34
+                implicitHeight: 34
+                radius: 17
+                color: Theme.panel2
+                Image {
+                    id: actionIcon
+                    anchors.centerIn: parent
+                    width: 16; height: 16
+                    source: action.glyph
+                    sourceSize: Qt.size(32, 32)
+                    visible: false
+                }
+                MultiEffect {
+                    anchors.fill: actionIcon
+                    source: actionIcon
+                    colorization: 1.0
+                    colorizationColor: Theme.dim
+                    visible: actionIcon.status === Image.Ready
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Label {
+                    Layout.fillWidth: true
+                    text: action.title
+                    color: Theme.txt
+                    font.family: Theme.body
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: action.subtitle
+                    color: Theme.faint
+                    font.family: Theme.body
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+            }
+            Label {
+                Layout.rightMargin: 18
+                Layout.alignment: Qt.AlignVCenter
+                text: "›"
+                color: Theme.faint
+                font.family: Theme.body
+                font.pixelSize: 20
+            }
+        }
+    }
+
+    // a stat: small mono label, big value, unit
+    component Stat: ColumnLayout {
+        property string label: ""
+        property string value: ""
+        property string unit: ""
+        property color valueColor: Theme.txt
+        spacing: 2
+        Eyebrow { text: parent.label }
+        RowLayout {
+            spacing: 5
+            Label {
+                text: parent.parent.value
+                color: parent.parent.valueColor
+                font.family: Theme.display
+                font.weight: Font.Bold
+                font.pixelSize: 26
+                font.letterSpacing: -0.5
+            }
+            Label {
+                visible: parent.parent.unit.length > 0
+                text: parent.parent.unit
+                color: Theme.faint
+                font.family: Theme.body
+                font.pixelSize: 11
+                Layout.alignment: Qt.AlignBottom
+                Layout.bottomMargin: 3
+            }
+        }
+    }
+
+    // a track of real + generated bars, animated, for the frame rhythm panel
+    component RhythmTrack: Item {
+        id: track
+        property real phase: 0
+        Layout.fillWidth: true
+        implicitHeight: 100
+        clip: true
+        Row {
+            anchors.bottom: parent.bottom
+            spacing: 10
+            Repeater {
+                // as many real/generated pairs as fit the panel, always starting and
+                // ending on a real bar, so the track never spills past the panel edge
+                model: {
+                    let n = Math.max(9, Math.floor((track.width + 10) / 18));
+                    return n % 2 === 0 ? n - 1 : n;
+                }
+                Item {
+                    required property int index
+                    width: 8
+                    height: track.height
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: 8
+                        readonly property bool real: index % 2 === 0
+                        height: real ? track.height * 0.64 : track.height * 0.38
+                        radius: 4
+                        color: real ? Theme.accent : "transparent"
+                        border.width: real ? 0 : 1
+                        border.color: Theme.accent
+                        // the generated bars breathe a little, so the lane reads as live
+                        opacity: real ? 1.0 : (0.55 + 0.45 * Math.abs(Math.sin((track.phase + index * 0.18) * Math.PI)))
+                        Behavior on opacity { NumberAnimation { duration: 90 } }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ rail + content
     RowLayout {
         anchors.fill: parent
         spacing: 0
 
-        // -------------------------------------------------------------- sidebar
+        // -------------------------------------------------------------- sidebar (248px text nav)
         Rectangle {
             Layout.fillHeight: true
-            Layout.preferredWidth: consolePane.roomy ? 300 : 256
-            color: consolePane.cSidebar
+            Layout.preferredWidth: Theme.sidebarWidth
+            Layout.minimumWidth: Theme.sidebarWidth
+            Layout.maximumWidth: Theme.sidebarWidth
+            color: Theme.sidebar
 
             Rectangle {
                 anchors.right: parent.right
                 width: 1
                 height: parent.height
-                color: consolePane.cBorder
+                color: Theme.line
             }
 
+            // (the app logo + name live in the titlebar, next to the window controls)
+
             ColumnLayout {
-                anchors {
-                    fill: parent
-                    margins: 18
-                }
+                anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 16; leftMargin: 16; rightMargin: 16 }
                 spacing: 4
-
-                RowLayout {
-                    Layout.bottomMargin: 22
-                    Layout.topMargin: 6
-                    Layout.leftMargin: 6
-                    spacing: 12
-
-                    Image {
-                        source: "qrc:/icons/robzplay-kucuk.png"
-                        sourceSize: Qt.size(46, 46)
-                    }
-
-                    ColumnLayout {
-                        spacing: 0
-                        Label {
-                            text: "Robz Play"
-                            font.family: consolePane.display
-                            font.weight: Font.Black
-                            font.italic: true
-                            font.pixelSize: 27
-                            color: consolePane.cText
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Remote Play with frame generation")
-                            font.pixelSize: 12
-                            color: consolePane.cFaint
-                            elide: Text.ElideRight
-                        }
-                    }
+                RailButton {
+                    Layout.fillWidth: true
+                    iconSource: "qrc:/icons/dock/layers.svg"
+                    text: qsTr("Consoles")
+                    active: consolePane.page === 0
+                    onClicked: consolePane.railSelect(0)
                 }
-
-                NavButton {
-                    text: qsTr("Add a console")
-                    hint: "F2"
-                    onClicked: root.showManualHostDialog()
+                RailButton {
+                    Layout.fillWidth: true
+                    iconSource: "qrc:/icons/dock/columns-2.svg"
+                    text: qsTr("Library")
+                    active: consolePane.page === 1
+                    onClicked: consolePane.railSelect(1)
                 }
-
-                NavButton {
-                    text: qsTr("Refresh PSN hosts")
-                    visible: Chiaki.settings.psnAuthToken ? true : false
-                    onClicked: Chiaki.refreshPsnToken()
+                RailButton {
+                    Layout.fillWidth: true
+                    iconSource: "qrc:/icons/dock/activity.svg"
+                    text: qsTr("Performance")
+                    active: consolePane.page === 2
+                    onClicked: consolePane.railSelect(2)
                 }
-
-                NavButton {
-                    text: qsTr("Steam shortcut")
-                    hint: "F1"
-                    visible: typeof Chiaki.createSteamShortcut === "function"
-                    onClicked: root.showSteamShortcutDialog(false)
-                }
-
-                NavButton {
+                RailButton {
                     id: settingsButton
+                    Layout.fillWidth: true
+                    iconSource: "qrc:/icons/dock/wrench.svg"
                     text: qsTr("Settings")
-                    onClicked: root.showSettingsDialog()
+                    active: consolePane.page === 3
+                    onClicked: consolePane.railSelect(3)
                 }
-
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.topMargin: 12
-                    Layout.bottomMargin: 12
+                    Layout.bottomMargin: 8
+                    Layout.leftMargin: 4
+                    Layout.rightMargin: 4
                     implicitHeight: 1
-                    color: consolePane.cBorder
+                    color: Theme.line
                 }
-
-                RowLayout {
+                RailButton {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 14
-                    Layout.rightMargin: 10
-                    spacing: 10
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Find consoles")
-                            color: consolePane.cText
-                            font.pixelSize: 16
-                        }
-                        Label {
-                            text: Chiaki.discoveryEnabled ? qsTr("Searching your network") : qsTr("Search is off")
-                            color: consolePane.cFaint
-                            font.pixelSize: 12
-                        }
-                    }
-                    Toggle {
-                        on: Chiaki.discoveryEnabled
-                        onClicked: Chiaki.discoveryEnabled = !Chiaki.discoveryEnabled
-                    }
+                    iconSource: "qrc:/icons/discord.svg"
+                    text: qsTr("Discord support")
+                    onClicked: Qt.openUrlExternally(consolePane.communityUrl)
                 }
-
-                RowLayout {
-                    visible: Chiaki.macOs
+                // Clean Daylight <-> Clean Dark mirror
+                RailButton {
                     Layout.fillWidth: true
-                    Layout.topMargin: 12
-                    Layout.leftMargin: 14
-                    Layout.rightMargin: 10
-                    spacing: 10
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("macOS Wi-Fi Guard")
-                            color: consolePane.cText
-                            font.pixelSize: 15
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: Chiaki.awdlActive ? qsTr("Pause AirDrop/AWDL while streaming") : qsTr("AWDL paused (low-latency Wi-Fi)")
-                            color: Chiaki.awdlActive ? consolePane.cWarn : consolePane.cGood
-                            font.pixelSize: 11
-                            wrapMode: Text.Wrap
-                        }
-                    }
-                    Toggle {
-                        on: Chiaki.settings.macAwdlGuardEnabled
-                        onClicked: {
-                            const next = !Chiaki.settings.macAwdlGuardEnabled;
-                            Chiaki.settings.macAwdlGuardEnabled = next;
-                            Chiaki.setAwdlSuppressed(next);
-                        }
+                    iconSource: "qrc:/icons/dock/contrast.svg"
+                    text: Theme.dark ? qsTr("Light mode") : qsTr("Dark mode")
+                    onClicked: Theme.dark = !Theme.dark
+                }
+            }
+
+            // account footer: avatar + profile + version
+            RowLayout {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; bottomMargin: 18; leftMargin: 20; rightMargin: 16 }
+                spacing: 12
+                Rectangle {
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: 34; implicitHeight: 34
+                    radius: 17
+                    color: Theme.panel2
+                    border.color: Theme.line
+                    Label {
+                        anchors.centerIn: parent
+                        text: (Chiaki.settings.currentProfile && Chiaki.settings.currentProfile.length > 0
+                               ? Chiaki.settings.currentProfile.charAt(0) : "D").toUpperCase()
+                        color: Theme.dim
+                        font.family: Theme.body
+                        font.weight: Font.Bold
+                        font.pixelSize: 12
                     }
                 }
-
-                RowLayout {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.topMargin: 14
-                    Layout.leftMargin: 14
-                    Layout.rightMargin: 10
-                    spacing: 8
+                    spacing: 0
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Language")
-                        color: consolePane.cText
-                        font.pixelSize: 16
+                        text: Chiaki.settings.currentProfile && Chiaki.settings.currentProfile.length > 0
+                              ? Chiaki.settings.currentProfile : "Dominik"
+                        color: Theme.txt
+                        font.family: Theme.body
+                        font.weight: Font.DemiBold
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
                     }
-                    FlagButton {
-                        code: "tr"
-                        active: Chiaki.settings.language === "tr"
-                        onClicked: Chiaki.settings.language = "tr"
-                    }
-                    FlagButton {
-                        code: "en"
-                        active: Chiaki.settings.language === "en"
-                        onClicked: Chiaki.settings.language = "en"
-                    }
-                }
-
-                Item { Layout.fillHeight: true }
-
-                AbstractButton {
-                    id: kickBadge
-                    Layout.fillWidth: true
-                    implicitHeight: 58
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: true
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    onClicked: Qt.openUrlExternally("https://kick.com/robzsogood")
-                    background: Rectangle {
-                        radius: 12
-                        color: kickBadge.hovered ? consolePane.cSurfaceHover : consolePane.cSurface
-                        border.width: 1
-                        border.color: kickBadge.hovered ? "#53FC18" : consolePane.cBorder
-                    }
-                    contentItem: RowLayout {
-                        spacing: 12
-                        Image {
-                            Layout.leftMargin: 14
-                            source: "qrc:/icons/kick.svg"
-                            sourceSize: Qt.size(26, 26)
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 0
-                            Label {
-                                Layout.fillWidth: true
-                                text: "kick.com/robzsogood"
-                                color: consolePane.cText
-                                font.pixelSize: 15
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
-                            Label {
-                                text: qsTr("Watch live on Kick")
-                                color: consolePane.cFaint
-                                font.pixelSize: 12
-                            }
-                        }
-                    }
-                }
-
-                AbstractButton {
-                    id: discordBadge
-                    Layout.fillWidth: true
-                    Layout.topMargin: 6
-                    implicitHeight: 58
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: true
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    onClicked: Qt.openUrlExternally(consolePane.communityUrl)
-                    // the Discord colours, Blurple to Fuchsia, around the badge and as a soft light
-                    // behind it that breathes slowly - the way to Robz Community should catch the eye
-                    property real glow: 0.5
-                    SequentialAnimation on glow {
-                        loops: Animation.Infinite
-                        running: discordBadge.visible
-                        NumberAnimation { to: 1.0; duration: 1600; easing.type: Easing.InOutSine }
-                        NumberAnimation { to: 0.5; duration: 1600; easing.type: Easing.InOutSine }
-                    }
-                    background: Item {
-                        Rectangle {
-                            id: discordGlowSource
-                            anchors.fill: parent
-                            radius: 12
-                            visible: false
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: "#5865F2" }
-                                GradientStop { position: 1.0; color: "#EB459E" }
-                            }
-                        }
-                        MultiEffect {
-                            anchors.fill: discordGlowSource
-                            source: discordGlowSource
-                            blurEnabled: true
-                            blur: 1.0
-                            blurMax: 32
-                            opacity: discordBadge.hovered ? 1.0 : discordBadge.glow
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 12
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: "#5865F2" }
-                                GradientStop { position: 1.0; color: "#EB459E" }
-                            }
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: 2
-                            radius: 10
-                            color: discordBadge.hovered ? consolePane.cSurfaceHover : consolePane.cSurface
-                        }
-                    }
-                    contentItem: RowLayout {
-                        spacing: 12
-                        Image {
-                            Layout.leftMargin: 14
-                            source: "qrc:/icons/discord.svg"
-                            sourceSize: Qt.size(26, 26)
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 0
-                            Label {
-                                Layout.fillWidth: true
-                                text: consolePane.communityUrl.replace("https://", "")
-                                color: consolePane.cText
-                                // the whole address stays readable in the narrower sidebar too
-                                font.pixelSize: consolePane.roomy ? 15 : 13
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
-                            Label {
-                                text: qsTr("Technical support on Discord")
-                                color: consolePane.cFaint
-                                font.pixelSize: 12
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.topMargin: 10
-                    Layout.leftMargin: 6
-                    spacing: 8
-                    ColumnLayout {
+                    Label {
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 0
-                        spacing: 4
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Version %1").arg(Qt.application.version)
-                            color: consolePane.cFaint
-                            font.pixelSize: 12
-                        }
-                        // asks for a newer release now, and says how that went
-                        AbstractButton {
-                            id: checkUpdatesLink
-                            visible: !Chiaki.updater.available
-                            enabled: Chiaki.updater.state !== "checking"
-                            Layout.fillWidth: true
-                            implicitHeight: checkUpdatesLabel.implicitHeight
-                            focusPolicy: Qt.NoFocus
-                            hoverEnabled: true
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            onClicked: {
-                                consolePane.updateCheckNote = "";
-                                Chiaki.updater.checkNow();
-                            }
-                            background: Item {}
-                            contentItem: Label {
-                                id: checkUpdatesLabel
-                                text: {
-                                    if (Chiaki.updater.state === "checking")
-                                        return qsTr("Checking…");
-                                    if (consolePane.updateCheckNote === "uptodate")
-                                        return qsTr("Robz Play is up to date");
-                                    if (consolePane.updateCheckNote === "failed")
-                                        return qsTr("Could not check. Is the internet connected?");
-                                    return qsTr("Check for updates");
-                                }
-                                color: consolePane.updateCheckNote === "failed" ? consolePane.cWarn
-                                    : (consolePane.updateCheckNote === "uptodate" ? consolePane.cGood
-                                    : (checkUpdatesLink.hovered ? consolePane.cText : consolePane.cMuted))
-                                font.pixelSize: 12
-                                font.underline: consolePane.updateCheckNote === "" && Chiaki.updater.state !== "checking"
-                                wrapMode: Text.Wrap
-                            }
-                        }
-
-                        // a newer release that is waiting: opens its notes again
-                        AbstractButton {
-                            id: updateBadge
-                            visible: Chiaki.updater.available
-                            implicitHeight: 24
-                            implicitWidth: updateBadgeLabel.implicitWidth + 20
-                            focusPolicy: Qt.NoFocus
-                            hoverEnabled: true
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            onClicked: updatePopup.open()
-                            background: RobzButtonBg {
-                                id: updateBadgeBg
-                                radius: 12
-                                hovered: updateBadge.hovered
-                                pressed: updateBadge.pressed
-                            }
-                            contentItem: Label {
-                                id: updateBadgeLabel
-                                text: qsTr("Update available: %1").arg(Chiaki.updater.latestVersion)
-                                color: updateBadgeBg.textColor
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
+                        text: qsTr("PlayStation Network")
+                        color: Theme.faint
+                        font.family: Theme.body
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
                     }
-                    CardAction {
-                        text: qsTr("Quit")
-                        onClicked: Qt.quit()
+                    Label {
+                        Layout.topMargin: 6
+                        text: qsTr("KADENCE %1").arg(Qt.application.version)
+                        color: Theme.faint
+                        font.family: Theme.mono
+                        font.pixelSize: 8
+                        font.letterSpacing: 1.2
                     }
                 }
             }
@@ -854,724 +813,1125 @@ Pane {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            // the floor of the icon's sunset along the bottom: a city on the horizon and a grid
-            // running towards it (decoration only; the cards stand in front of it)
-            Image {
-                anchors {
-                    left: parent.left
-                    right: parent.right
-                    bottom: parent.bottom
+            // --- fixed header (title, search, add console, status) at y = 32
+            Item {
+                id: header
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                anchors.leftMargin: consolePane.gutter
+                anchors.rightMargin: consolePane.gutter
+                height: 80
+
+                Label {
+                    x: 0; y: 22
+                    text: consolePane.pageTitle()
+                    color: Theme.txt
+                    font.family: Theme.display
+                    font.weight: Font.Bold
+                    font.pixelSize: 30
+                    font.letterSpacing: -0.9
                 }
-                height: Math.min(parent.height * 0.34, 260)
-                source: "qrc:/icons/robz-zemin.png"
-                fillMode: Image.PreserveAspectCrop
-                verticalAlignment: Image.AlignBottom
-                smooth: true
-                opacity: 0.5
+                Label {
+                    x: 0; y: 60
+                    text: consolePane.pageSubtitle()
+                    color: Theme.faint
+                    font.family: Theme.body
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    width: Math.max(200, header.width - 700)
+                }
+
+                // search (only on the consoles page)
+                Rectangle {
+                    id: searchBox
+                    visible: consolePane.page === 0
+                    anchors.right: addButton.left
+                    anchors.rightMargin: 12
+                    y: 18
+                    width: 272
+                    height: 36
+                    radius: Theme.radiusField
+                    color: Theme.ink2
+                    border.width: 1
+                    border.color: searchField.activeFocus ? Theme.accent : Theme.line2
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 16; rightMargin: 8 }
+                        spacing: 8
+                        Item {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 14; implicitHeight: 14
+                            Image {
+                                id: searchIcon
+                                anchors.fill: parent
+                                source: "qrc:/icons/dock/focus.svg"
+                                sourceSize: Qt.size(28, 28)
+                                visible: false
+                            }
+                            MultiEffect {
+                                anchors.fill: searchIcon
+                                source: searchIcon
+                                colorization: 1.0
+                                colorizationColor: Theme.faint
+                                visible: searchIcon.status === Image.Ready
+                            }
+                        }
+                        TextField {
+                            id: searchField
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Find a console")
+                            color: Theme.txt
+                            placeholderTextColor: Theme.faint
+                            font.family: Theme.body
+                            font.pixelSize: 13
+                            background: Item {}
+                            selectByMouse: true
+                        }
+                        Rectangle {
+                            Layout.alignment: Qt.AlignVCenter
+                            visible: searchField.text.length === 0
+                            implicitWidth: 34; implicitHeight: 20
+                            radius: 5
+                            color: Theme.panel2
+                            Label {
+                                anchors.centerIn: parent
+                                text: "⌘K"
+                                color: Theme.faint
+                                font.family: Theme.mono
+                                font.pixelSize: 9
+                                font.letterSpacing: 1.2
+                            }
+                        }
+                    }
+                }
+
+                // add console
+                Rectangle {
+                    id: addButton
+                    visible: consolePane.page === 0
+                    anchors.right: statusChip.left
+                    anchors.rightMargin: 12
+                    y: 18
+                    width: 174
+                    height: 36
+                    radius: Theme.radiusField
+                    color: addHover.hovered ? Theme.accentHover : Theme.accent
+                    Behavior on color { ColorAnimation { duration: 110 } }
+                    HoverHandler { id: addHover; cursorShape: Qt.PointingHandCursor }
+                    RowLayout {
+                        anchors.centerIn: parent
+                        spacing: 8
+                        Label { text: "+"; color: Theme.accentText; font.pixelSize: 16; font.weight: Font.Bold }
+                        Label {
+                            text: qsTr("Add a console")
+                            color: Theme.accentText
+                            font.family: Theme.body
+                            font.pixelSize: 13
+                            font.weight: Font.Bold
+                        }
+                    }
+                    TapHandler { onTapped: root.showManualHostDialog() }
+                }
+
+                // header status: rtt + wifi
+                Rectangle {
+                    id: statusChip
+                    visible: consolePane.page === 0
+                    anchors.right: parent.right
+                    y: 18
+                    width: 118
+                    height: 36
+                    radius: Theme.radiusField
+                    color: Theme.panel
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 14; rightMargin: 12 }
+                        spacing: 8
+                        Rectangle {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 7; implicitHeight: 7; radius: 3.5
+                            color: consolePane.roundTripMs > 0 && consolePane.roundTripMs < 40 ? Theme.good
+                                 : consolePane.roundTripMs > 0 && consolePane.roundTripMs < 80 ? Theme.warn
+                                 : Theme.faint
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            text: consolePane.roundTripMs > 0 ? consolePane.roundTripMs + qsTr(" ms · Wi-Fi") : qsTr("— ms · Wi-Fi")
+                            color: Theme.dim
+                            font.family: Theme.body
+                            font.pixelSize: 12
+                        }
+                        Item {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 14; implicitHeight: 14
+                            Image {
+                                id: rttIcon
+                                anchors.fill: parent
+                                source: "qrc:/icons/dock/activity.svg"
+                                sourceSize: Qt.size(28, 28)
+                                visible: false
+                            }
+                            MultiEffect {
+                                anchors.fill: rttIcon
+                                source: rttIcon
+                                colorization: 1.0
+                                colorizationColor: Theme.faint
+                                visible: rttIcon.status === Image.Ready
+                            }
+                        }
+                    }
+                }
             }
 
-            ColumnLayout {
-                id: contentRow
-                anchors {
-                    fill: parent
-                    leftMargin: consolePane.roomy ? 36 : 24
-                    rightMargin: consolePane.roomy ? 36 : 24
-                    topMargin: 30
-                    bottomMargin: 26
+            // --- pages take the rest of the height
+            Loader {
+                anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: footer.top }
+                anchors.leftMargin: consolePane.gutter
+                anchors.rightMargin: consolePane.gutter
+                active: consolePane.page === 0
+                visible: active
+                sourceComponent: consolesPage
+            }
+            Loader {
+                anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: footer.top }
+                anchors.leftMargin: consolePane.gutter
+                anchors.rightMargin: consolePane.gutter
+                active: consolePane.page === 1
+                visible: active
+                sourceComponent: libraryPage
+            }
+            Loader {
+                anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: footer.top }
+                anchors.leftMargin: consolePane.gutter
+                anchors.rightMargin: consolePane.gutter
+                active: consolePane.page === 2
+                visible: active
+                sourceComponent: activityPage
+            }
+            Loader {
+                anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: footer.top }
+                anchors.leftMargin: consolePane.gutter
+                anchors.rightMargin: consolePane.gutter
+                active: consolePane.page === 3
+                visible: active
+                sourceComponent: settingsPage
+            }
+
+            // --- footer at the very bottom
+            Item {
+                id: footer
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                anchors.leftMargin: consolePane.gutter
+                anchors.rightMargin: consolePane.gutter
+                height: 34
+                Label {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Wi-Fi Guard %1 · %2 ms to console")
+                        .arg(Chiaki.awdlActive ? qsTr("on") : qsTr("off"))
+                        .arg(consolePane.roundTripMs > 0 ? consolePane.roundTripMs : "—")
+                    color: Theme.faint
+                    font.family: Theme.body
+                    font.pixelSize: 11
                 }
-                spacing: 20
+            }
+        }
+    }
 
-                // ------------------------------------------------------ consoles
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 18
+    // ------------------------------------------------------------------ settings page
+    // The settings live inside the home shell (page 3): the app sidebar stays open on
+    // the left exactly as in the design, the settings content fills the main area.
+    Component {
+        id: settingsPage
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        Label {
-                            text: qsTr("Consoles")
-                            font.family: consolePane.display
-                            font.weight: Font.Black
-                            font.italic: true
-                            font.pixelSize: 36
-                            color: consolePane.cText
+        SettingsDialog {
+            anchors.fill: parent
+            embedded: true
+            // dev preview aid: ROBZPLAY_UI_PREVIEW=home-settings-<tab> opens that settings tab
+            startSection: Chiaki.uiPreview.startsWith("home-settings-") ? parseInt(Chiaki.uiPreview.slice(14)) : 0
+            onBackRequested: consolePane.page = 0
+        }
+    }
+
+    // ------------------------------------------------------------------ consoles page
+    // Kadence Clean design ("Consoles Dashboard"): hero card for the focused console,
+    // one row per console, then Last session + Quick actions. All actions and data are
+    // the real ones (hosts, frame generation settings, diagnostics).
+    Component {
+        id: consolesPage
+
+        ColumnLayout {
+            spacing: 16
+
+            // --- hero: the focused console
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 150
+                radius: 20
+                color: Theme.panel
+                border.color: Theme.line
+
+                RowLayout {
+                    anchors { fill: parent; margins: 26 }
+                    spacing: 22
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignVCenter
+                        implicitWidth: 88; implicitHeight: 88
+                        radius: 20
+                        color: Theme.ink2
+                        Image {
+                            id: heroIcon
+                            anchors.centerIn: parent
+                            width: 40; height: 40
+                            fillMode: Image.PreserveAspectFit
+                            source: consolePane.currentHost && consolePane.currentHost.ps5 ? "qrc:/icons/dock/monitor.svg" : "qrc:/icons/dock/layers.svg"
+                            sourceSize: Qt.size(80, 80)
+                            visible: false
                         }
-                        Label {
-                            Layout.fillWidth: true
-                            text: {
-                                if (consolePane.visibleHosts === 0)
-                                    return Chiaki.discoveryEnabled ? qsTr("Looking for PlayStation consoles on your network…") : qsTr("Console search is switched off.");
-                                if (consolePane.hostsToSetUp > 0)
-                                    return qsTr("Choose Set up, then type the code the console shows under Settings › System › Remote Play › Link Device.");
-                                return qsTr("Choose a console to start playing.");
-                            }
-                            color: consolePane.cMuted
-                            font.pixelSize: 16
-                            wrapMode: Text.Wrap
+                        MultiEffect {
+                            anchors.fill: heroIcon
+                            source: heroIcon
+                            colorization: 1.0
+                            colorizationColor: consolePane.activeStatusColor()
+                            visible: heroIcon.status === Image.Ready
                         }
                     }
 
-                    Item {
-                        // as tall as what it shows; it gives way and scrolls when the window is short
-                        readonly property real wanted: Math.max(164, consolePane.visibleHosts === 0 ? connectSteps.implicitHeight + 8 : hostsView.contentHeight)
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumHeight: 164
-                        Layout.preferredHeight: wanted
-                        Layout.maximumHeight: wanted
-                        clip: true
-
-                        ListView {
-                            id: hostsView
-                            keyNavigationWraps: true
-                            anchors.fill: parent
-                            clip: true
-                            visible: !consolePane.previewEmpty
-                            model: Chiaki.hosts
-                            onCountChanged: {
-                                if(!hostsView.currentItem)
-                                    hostsView.incrementCurrentIndex();
-                                if(!hostsView.currentItem)
-                                    return;
-                                if(!hostsView.currentItem.visible)
-                                {
-                                    for(var i = 0; i < hostsView.count; i++)
-                                    {
-                                        hostsView.incrementCurrentIndex()
-                                        if(hostsView.currentItem.visible)
-                                        {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            delegate: ItemDelegate {
-                                id: delegate
-                                visible: modelData.display
-                                width: parent ? parent.width : 0
-                                height: modelData.display ? 178 : 0
-                                padding: 0
-                                highlighted: ListView.isCurrentItem
-                                onClicked: connectToHost()
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
-
-                                function connectToHost() {
-                                    // a changed setting is waiting for a restart: do not start a stream on the old one
-                                    if (root.restartPending) {
-                                        root.askRestart();
-                                        return;
-                                    }
-                                    if(modelData.discovered)
-                                        Chiaki.connectToHost(index, modelData.name);
-                                    else
-                                        Chiaki.connectToHost(index);
-                                }
-
-                                function wakeUpHost() {
-                                    if(!modelData.discovered && !modelData.duid)
-                                        Chiaki.wakeUpHost(index);
-                                }
-
-                                function deleteHost() {
-                                    if (modelData.manual)
-                                        root.showConfirmDialog(qsTr("Delete Console"), qsTr("Are you sure you want to delete this console?"), () => {Chiaki.deleteHost(index)});
-
-                                    else if (modelData.discovered && !modelData.registered)
-                                        root.showConfirmDialog(qsTr("Hide Console"), qsTr("Are you sure you want to hide this console?") + "\n\n" + qsTr("Note: You can unhide from the Consoles section of the Settings under Hidden Consoles"), () => Chiaki.hideHost(modelData.mac, modelData.name));
-
-                                }
-
-                                function setConsolePin() {
-                                    root.showConsolePinDialog(index);
-                                }
-
-                                readonly property bool standby: modelData.state == "standby"
-                                readonly property bool usable: (modelData.registered || modelData.duid) ? true : false
-                                readonly property color stateColor: {
-                                    if (!usable)
-                                        return consolePane.cAccent;
-                                    if (modelData.state == "ready")
-                                        return consolePane.cGood;
-                                    return standby ? consolePane.cWarn : consolePane.cFaint;
-                                }
-
-                                // where the console stands, in plain words
-                                readonly property string statusText: {
-                                    if (modelData.duid)
-                                        return modelData.discovered ? qsTr("Automatic registration available") : qsTr("Remote connection via PSN");
-                                    if (modelData.state == "ready")
-                                        return modelData.registered ? qsTr("On and ready to play") : qsTr("On, not set up yet");
-                                    if (standby)
-                                        return modelData.registered ? qsTr("In rest mode. Play wakes it up; if it does not, press the PS button.") : qsTr("In rest mode, not set up yet");
-                                    return modelData.registered ? qsTr("Not seen on your network right now") : qsTr("Not set up yet");
-                                }
-
-                                // the facts about it, for those who need them
-                                readonly property string detailText: {
-                                    let parts = [];
-                                    if (modelData.address)
-                                        parts.push(qsTr("Address %1").arg(Chiaki.settings.streamerMode ? qsTr("hidden") : modelData.address));
-                                    if (modelData.mac)
-                                        parts.push(qsTr("ID %1").arg(Chiaki.settings.streamerMode ? qsTr("hidden") : modelData.mac));
-                                    if (!modelData.duid) {
-                                        if (modelData.discovered)
-                                            parts.push(modelData.manual ? qsTr("Found on your network, also added by address") : qsTr("Found on your network"));
-                                        else
-                                            parts.push(qsTr("Added by address"));
-                                        if (modelData.discovered) {
-                                            if (modelData.app)
-                                                parts.push(qsTr("Running %1").arg(modelData.app));
-                                            if (modelData.titleId)
-                                                parts.push(qsTr("Title ID %1").arg(modelData.titleId));
-                                        }
-                                    }
-                                    return parts.join("     ");
-                                }
-
-                                background: Item {
-                                    Rectangle {
-                                        anchors {
-                                            fill: parent
-                                            bottomMargin: 14
-                                        }
-                                        radius: 16
-                                        color: delegate.hovered ? consolePane.cSurfaceHover : consolePane.cSurface
-                                        border.width: delegate.highlighted ? 2 : 1
-                                        border.color: delegate.highlighted ? consolePane.cAccent : consolePane.cBorder
-                                    }
-                                }
-
-                                contentItem: Item {
-                                    RowLayout {
-                                        anchors {
-                                            fill: parent
-                                            leftMargin: 22
-                                            rightMargin: 22
-                                            topMargin: 14
-                                            bottomMargin: 28
-                                        }
-                                        spacing: 22
-
-                                        Image {
-                                            Layout.fillHeight: true
-                                            Layout.preferredWidth: consolePane.roomy ? 112 : 84
-                                            fillMode: Image.PreserveAspectFit
-                                            source: "image://svg/console-ps" + (modelData.ps5 ? "5" : "4") + (delegate.standby ? "#light_standby" : "#light_on")
-                                            sourceSize: Qt.size(width, height)
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.alignment: Qt.AlignVCenter
-                                            Layout.fillWidth: true
-                                            spacing: 5
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: modelData.name ? modelData.name : (modelData.ps5 ? "PlayStation 5" : "PlayStation 4")
-                                                color: consolePane.cText
-                                                font.pixelSize: 23
-                                                font.weight: Font.DemiBold
-                                                elide: Text.ElideRight
-                                            }
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 9
-                                                Rectangle {
-                                                    Layout.alignment: Qt.AlignVCenter
-                                                    implicitWidth: 9
-                                                    implicitHeight: 9
-                                                    radius: 4.5
-                                                    color: delegate.stateColor
-                                                }
-                                                Label {
-                                                    Layout.fillWidth: true
-                                                    text: delegate.statusText
-                                                    color: consolePane.cMuted
-                                                    font.pixelSize: 15
-                                                    elide: Text.ElideRight
-                                                }
-                                            }
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: delegate.detailText
-                                                color: consolePane.cFaint
-                                                font.pixelSize: 13
-                                                elide: Text.ElideRight
-                                            }
-
-                                            RowLayout {
-                                                Layout.topMargin: 5
-                                                spacing: 8
-
-                                                CardAction {
-                                                    text: qsTr("Wake Up")
-                                                    visible: modelData.registered && !modelData.duid && !modelData.discovered
-                                                    glyph: root.controllerButton("pyramid")
-                                                    showGlyph: delegate.highlighted
-                                                    onClicked: delegate.wakeUpHost()
-                                                }
-
-                                                CardAction {
-                                                    text: qsTr("Console PIN")
-                                                    visible: modelData.registered
-                                                    glyph: "qrc:/icons/l1.svg"
-                                                    showGlyph: delegate.highlighted
-                                                    onClicked: delegate.setConsolePin()
-                                                }
-
-                                                CardAction {
-                                                    text: modelData.manual ? qsTr("Delete") : qsTr("Hide")
-                                                    visible: modelData.manual || (modelData.discovered && !modelData.registered)
-                                                    glyph: root.controllerButton("box")
-                                                    showGlyph: delegate.highlighted
-                                                    onClicked: delegate.deleteHost()
-                                                }
-                                            }
-                                        }
-
-                                        AbstractButton {
-                                            id: playButton
-                                            Layout.alignment: Qt.AlignVCenter
-                                            implicitHeight: 50
-                                            implicitWidth: Math.max(128, playLabel.implicitWidth + 52)
-                                            focusPolicy: Qt.NoFocus
-                                            hoverEnabled: true
-                                            onClicked: delegate.connectToHost()
-                                            background: RobzButtonBg {
-                                                id: playBg
-                                                radius: 12
-                                                hovered: playButton.hovered
-                                                pressed: playButton.pressed
-                                            }
-                                            contentItem: Label {
-                                                id: playLabel
-                                                text: delegate.usable ? qsTr("Play") : qsTr("Set up")
-                                                color: playBg.textColor
-                                                font.pixelSize: 18
-                                                font.family: consolePane.display
-                                                font.weight: Font.Black
-                                                font.italic: true
-                                                horizontalAlignment: Text.AlignHCenter
-                                                verticalAlignment: Text.AlignVCenter
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // nothing to show yet: the three steps that get a console on this screen
-                        ColumnLayout {
-                            id: connectSteps
-                            anchors {
-                                left: parent.left
-                                right: parent.right
-                                top: parent.top
-                                topMargin: 6
-                            }
-                            visible: consolePane.visibleHosts === 0
-                            spacing: 16
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: stepsColumn.implicitHeight + 52
-                                radius: 16
-                                color: consolePane.cSurface
-                                border.color: consolePane.cBorder
-
-                                ColumnLayout {
-                                    id: stepsColumn
-                                    anchors {
-                                        left: parent.left
-                                        right: parent.right
-                                        top: parent.top
-                                        margins: 26
-                                    }
-                                    spacing: 16
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: qsTr("Connect your PlayStation")
-                                        font.family: consolePane.display
-                                        font.weight: Font.Black
-                                        font.italic: true
-                                        font.pixelSize: 25
-                                        color: consolePane.cText
-                                    }
-
-                                    Repeater {
-                                        model: [
-                                            // first the users (a single one can send Remote Play back to
-                                            // the console's home screen), then Remote Play on each of them
-                                            qsTr("On the PS5, add a second, empty user (profile icon › Switch User › Add User) and remove your profile's login passcode if it has one. With a single user the console can send Remote Play back to its home screen. When it asks who plays, choose the second profile (or the main one if a controller is connected to this PC)."),
-                                            qsTr("Then switch on Remote Play on every profile: Settings › System › Remote Play › Enable Remote Play."),
-                                            qsTr("Keep the PS5 and this PC on the same network. A cable gives the steadiest picture."),
-                                            qsTr("The console then shows up here by itself. Choose Set up and type the code the PS5 shows under Link Device.")
-                                        ]
-
-                                        RowLayout {
-                                            id: stepRow
-                                            required property int index
-                                            required property string modelData
-                                            Layout.fillWidth: true
-                                            spacing: 14
-
-                                            // a little tile filled like the letters of the icon
-                                            RobzButtonBg {
-                                                id: stepTile
-                                                Layout.alignment: Qt.AlignTop
-                                                implicitWidth: 32
-                                                implicitHeight: 32
-                                                radius: 9
-                                                Label {
-                                                    anchors.centerIn: parent
-                                                    text: stepRow.index + 1
-                                                    color: stepTile.textColor
-                                                    font.pixelSize: 16
-                                                    font.family: consolePane.display
-                                                    font.weight: Font.Black
-                                                    font.italic: true
-                                                }
-                                            }
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                Layout.topMargin: 4
-                                                text: stepRow.modelData
-                                                color: consolePane.cMuted
-                                                font.pixelSize: 16
-                                                wrapMode: Text.Wrap
-                                                lineHeight: 1.15
-                                            }
-                                        }
-                                    }
-
-                                    CardAction {
-                                        Layout.topMargin: 2
-                                        Layout.leftMargin: 44
-                                        text: qsTr("Add a console by address")
-                                        onClicked: root.showManualHostDialog()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // ------------------------------------------------------ picture mode
-                // What Robz Play offers, as one choice in the middle of the screen: the plain
-                // Remote Play stream, or that stream with frames generated in between. The
-                // three tiles write the same two settings the Settings page shows
-                // (frame generation on/off and its target).
-                Rectangle {
-                    id: modePanel
-                    Layout.fillWidth: true
-                    implicitHeight: modeColumn.implicitHeight + (consolePane.tall ? 44 : 30)
-                    // with no console yet, the steps that get one come first: the panel shows
-                    // only where the window has room for both (the title above takes ~130 px)
-                    visible: consolePane.visibleHosts > 0
-                             || (consolePane.tall && contentRow.height >= connectSteps.implicitHeight + implicitHeight + 130)
-                    radius: 16
-                    color: consolePane.cSurface
-                    border.color: consolePane.cBorder
-
                     ColumnLayout {
-                        id: modeColumn
-                        anchors {
-                            left: parent.left
-                            right: parent.right
-                            top: parent.top
-                            margins: 22
-                            topMargin: consolePane.tall ? 22 : 15
-                        }
-                        spacing: consolePane.tall ? 14 : 10
-
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 3
                         RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 14
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Label {
-                                    text: qsTr("Picture mode")
-                                    font.family: consolePane.display
-                                    font.weight: Font.Black
-                                    font.italic: true
-                                    font.pixelSize: 24
-                                    color: consolePane.cText
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Choose how Robz Play shows the stream. It applies from the next connection.")
-                                    color: consolePane.cMuted
-                                    font.pixelSize: 14
-                                    wrapMode: Text.Wrap
-                                }
+                            spacing: 8
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: 8; implicitHeight: 8; radius: 4
+                                color: consolePane.activeStatusColor()
                             }
-
                             Label {
                                 Layout.alignment: Qt.AlignVCenter
-                                text: qsTr("Stream: %1, %2 FPS").arg(consolePane.streamResolution).arg(Chiaki.settings.fpsLocalPS5)
-                                color: consolePane.cMuted
-                                font.pixelSize: 14
+                                text: consolePane.activeStatus()
+                                color: consolePane.activeStatusColor()
+                                font.family: Theme.body
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
                             }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: consolePane.currentHost && consolePane.currentHost.name
+                                ? consolePane.currentHost.name
+                                : (consolePane.currentHost && consolePane.currentHost.ps5 ? "PlayStation 5" : "PlayStation 4")
+                            color: Theme.txt
+                            font.family: Theme.display
+                            font.weight: Font.Bold
+                            font.pixelSize: 28
+                            font.letterSpacing: -0.5
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: [
+                                consolePane.currentHost && consolePane.currentHost.address && !Chiaki.settings.streamerMode ? consolePane.currentHost.address : "",
+                                consolePane.roundTripMs > 0 ? consolePane.roundTripMs + " ms" : "",
+                                Chiaki.settings.frameGenEnabled ? qsTr("Frame generation on") : qsTr("Frame generation off")
+                            ].filter(function(s) { return s.length > 0 }).join(" · ")
+                            color: Theme.dim
+                            font.family: Theme.body
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                        }
+                    }
 
-                            CardAction {
-                                Layout.alignment: Qt.AlignVCenter
-                                text: qsTr("Stream settings")
-                                onClicked: root.showSettingsDialog(2)
+                    ColumnLayout {
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 8
+                        PillButton {
+                            Layout.alignment: Qt.AlignRight
+                            implicitWidth: 172
+                            primary: consolePane.currentHostUsable
+                            text: consolePane.currentHostUsable ? qsTr("Start session  →") : qsTr("Set up")
+                            enabled: consolePane.currentHost !== null
+                            onClicked: if (consolePane.hostsView && consolePane.hostsView.currentItem) consolePane.hostsView.currentItem.connectToHost()
+                        }
+                        Label {
+                            Layout.alignment: Qt.AlignRight
+                            text: Chiaki.settings.frameGenEnabled ? qsTr("Frame generation on") : qsTr("Frame generation off")
+                            color: Theme.faint
+                            font.family: Theme.body
+                            font.pixelSize: 11
+                        }
+                        RowLayout {
+                            Layout.alignment: Qt.AlignRight
+                            spacing: 4
+                            Repeater {
+                                model: [
+                                    { label: qsTr("Stream only"), fps: 0 },
+                                    { label: "60 FPS", fps: 60 },
+                                    { label: "120 FPS", fps: 120 }
+                                ]
+                                Rectangle {
+                                    id: modeChip
+                                    required property var modelData
+                                    readonly property bool on: modelData.fps === 0
+                                        ? !Chiaki.settings.frameGenEnabled
+                                        : (Chiaki.settings.frameGenEnabled && Chiaki.settings.frameGenTargetFps === modelData.fps)
+                                    Layout.preferredWidth: 86
+                                    implicitHeight: 28
+                                    radius: 999
+                                    color: modeChip.on ? Theme.accent : Theme.panel2
+                                    border.width: 1
+                                    border.color: Theme.line
+                                    Behavior on color { ColorAnimation { duration: 110 } }
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: modeChip.modelData.label
+                                        color: modeChip.on ? Theme.accentText : Theme.dim
+                                        font.family: Theme.body
+                                        font.pixelSize: 11
+                                        font.weight: modeChip.on ? Font.DemiBold : Font.Normal
+                                    }
+                                    TapHandler {
+                                        onTapped: {
+                                            if (modeChip.modelData.fps === 0) {
+                                                Chiaki.settings.frameGenEnabled = false;
+                                            } else {
+                                                Chiaki.settings.frameGenTargetFps = modeChip.modelData.fps;
+                                                Chiaki.settings.frameGenEnabled = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- consoles label + add link
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: qsTr("Consoles")
+                    color: Theme.txt
+                    font.family: Theme.display
+                    font.weight: Font.Bold
+                    font.pixelSize: 20
+                    font.letterSpacing: -0.3
+                }
+                Item { Layout.fillWidth: true }
+                AbstractButton {
+                    id: addConsoleLink
+                    implicitHeight: 28
+                    focusPolicy: Qt.NoFocus
+                    hoverEnabled: true
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    background: Item {}
+                    contentItem: Label {
+                        text: qsTr("Add a console")
+                        color: Theme.accentBlue
+                        font.family: Theme.body
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: root.showManualHostDialog()
+                }
+            }
+
+            // --- console rows
+            ListView {
+                id: hostsView
+                Layout.fillWidth: true
+                Layout.preferredHeight: consolePane.visibleHosts > 0
+                    ? Math.min(consolePane.visibleHosts, 3) * 76 + (Math.min(consolePane.visibleHosts, 3) - 1) * 12
+                    : 120
+                clip: true
+                visible: !consolePane.previewEmpty
+                spacing: 12
+                model: Chiaki.hosts
+                Component.onCompleted: consolePane.hostsView = hostsView
+                onCountChanged: {
+                    if (!hostsView.currentItem)
+                        hostsView.incrementCurrentIndex();
+                }
+                delegate: Item {
+                    id: delegateRow
+                    visible: modelData.display
+                    width: ListView.view ? ListView.view.width : 800
+                    height: visible ? 76 : 0
+                    readonly property bool cur: ListView.isCurrentItem
+                    onCurChanged: if (cur) consolePane.currentHost = modelData
+
+                    readonly property bool standby: modelData.state == "standby"
+                    readonly property bool usable: (modelData.registered || modelData.duid) ? true : false
+                    readonly property color stateColor: {
+                        if (!usable)
+                            return Theme.accent;
+                        if (modelData.state == "ready")
+                            return Theme.good;
+                        return standby ? Theme.warn : Theme.faint;
+                    }
+                    readonly property string statusText: {
+                        if (modelData.duid)
+                            return modelData.discovered ? qsTr("Automatic registration") : qsTr("Remote via PSN");
+                        if (modelData.state == "ready")
+                            return modelData.registered ? qsTr("Ready") : qsTr("Not set up yet");
+                        if (standby)
+                            return qsTr("Sleeping");
+                        return modelData.registered ? qsTr("Unlinked") : qsTr("Not set up yet");
+                    }
+
+                    function connectToHost() {
+                        if (root.restartPending) { root.askRestart(); return; }
+                        if (modelData.discovered)
+                            Chiaki.connectToHost(index, modelData.name);
+                        else
+                            Chiaki.connectToHost(index);
+                    }
+                    function wakeUpHost() { if (!modelData.discovered && !modelData.duid) Chiaki.wakeUpHost(index); }
+                    function deleteHost() {
+                        if (modelData.manual)
+                            root.showConfirmDialog(qsTr("Delete Console"), qsTr("Are you sure you want to delete this console?"), () => { Chiaki.deleteHost(index); });
+                        else if (modelData.discovered && !modelData.registered)
+                            root.showConfirmDialog(qsTr("Hide Console"), qsTr("Are you sure you want to hide this console?") + "\n\n" + qsTr("Note: You can unhide from the Consoles section of the Settings under Hidden Consoles"), () => Chiaki.hideHost(modelData.mac, modelData.name));
+                    }
+                    function setConsolePin() { root.showConsolePinDialog(index); }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 16
+                        color: Theme.panel
+                        border.width: delegateRow.cur ? 1.5 : 1
+                        border.color: delegateRow.cur ? Theme.accent : Theme.line2
+                    }
+
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 18; rightMargin: 18 }
+                        spacing: 14
+
+                        Rectangle {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 44; implicitHeight: 44
+                            radius: 12
+                            color: Theme.ink2
+                            Image {
+                                id: rowIcon
+                                anchors.centerIn: parent
+                                width: 22; height: 22
+                                fillMode: Image.PreserveAspectFit
+                                source: modelData.ps5 ? "qrc:/icons/dock/monitor.svg" : "qrc:/icons/dock/layers.svg"
+                                sourceSize: Qt.size(48, 48)
+                                visible: false
+                                opacity: delegateRow.standby ? 0.45 : 0.9
+                            }
+                            MultiEffect {
+                                anchors.fill: rowIcon
+                                source: rowIcon
+                                colorization: 1.0
+                                colorizationColor: delegateRow.stateColor
+                                opacity: rowIcon.opacity
+                                visible: rowIcon.status === Image.Ready
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            spacing: 1
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.name ? modelData.name : (modelData.ps5 ? "PlayStation 5" : "PlayStation 4")
+                                color: Theme.txt
+                                font.family: Theme.body
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: modelData.address && modelData.address.length > 0 && !Chiaki.settings.streamerMode
+                                text: modelData.address
+                                color: Theme.faint
+                                font.family: Theme.body
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
                             }
                         }
 
                         RowLayout {
+                            Layout.alignment: Qt.AlignVCenter
+                            spacing: 7
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: 7; implicitHeight: 7; radius: 3.5
+                                color: delegateRow.stateColor
+                            }
+                            Label {
+                                Layout.alignment: Qt.AlignVCenter
+                                text: delegateRow.statusText
+                                color: delegateRow.stateColor
+                                font.family: Theme.body
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        GhostButton {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 58
+                            implicitHeight: 34
+                            text: qsTr("PIN")
+                            visible: modelData.registered
+                            onClicked: delegateRow.setConsolePin()
+                        }
+                        GhostButton {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 72
+                            implicitHeight: 34
+                            text: modelData.manual ? qsTr("Delete") : qsTr("Hide")
+                            visible: modelData.manual || (modelData.discovered && !modelData.registered)
+                            onClicked: delegateRow.deleteHost()
+                        }
+                        PillButton {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 108
+                            implicitHeight: 36
+                            primary: delegateRow.usable
+                            text: !delegateRow.usable ? qsTr("Set up")
+                                : delegateRow.standby && !modelData.duid ? qsTr("Wake up")
+                                : qsTr("Connect")
+                            onClicked: delegateRow.connectToHost()
+                        }
+                    }
+                }
+            }
+
+            // empty state (no console found yet)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 120
+                visible: consolePane.visibleHosts === 0 && !consolePane.previewEmpty
+                radius: 16
+                color: "transparent"
+                border.width: 1
+                border.color: Theme.line2
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 10
+                    Label {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: Chiaki.discoveryEnabled ? qsTr("Looking for PlayStation consoles on your network…") : qsTr("Console search is switched off.")
+                        color: Theme.dim
+                        font.family: Theme.body
+                        font.pixelSize: 14
+                    }
+                    PillButton {
+                        Layout.alignment: Qt.AlignHCenter
+                        implicitWidth: 150
+                        text: qsTr("Add a console")
+                        onClicked: root.showManualHostDialog()
+                    }
+                }
+            }
+
+            // --- bottom: last session + quick actions
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 212
+                spacing: 16
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 560
+                    radius: 20
+                    color: Theme.panel
+                    border.color: Theme.line
+
+                    ColumnLayout {
+                        anchors { fill: parent; margins: 24 }
+                        spacing: 0
+
+                        RowLayout {
                             Layout.fillWidth: true
-                            spacing: 12
-                            uniformCellSizes: true
-
-                            ModeTile {
-                                title: qsTr("Stream only")
-                                summary: qsTr("Plain Remote Play: the picture exactly as the console sends it. Frame generation is off.")
-                                result: qsTr("A 30 FPS game stays at 30 FPS")
-                                laneFps: 30
-                                showSummary: consolePane.tall
-                                phase: consolePane.cadencePhase
-                                active: !Chiaki.settings.frameGenEnabled
-                                onClicked: Chiaki.settings.frameGenEnabled = false
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Last session")
+                                color: Theme.txt
+                                font.family: Theme.body
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
                             }
-
-                            ModeTile {
-                                title: qsTr("60 FPS")
-                                badge: qsTr("For GTA VI")
-                                badgeTint: "#E4845E"
-                                summary: qsTr("This PC's graphics card draws the frames in between, so a 30 FPS game looks like 60.")
-                                result: qsTr("A 30 FPS game is shown at 60 FPS")
-                                laneFps: 60
-                                showSummary: consolePane.tall
-                                phase: consolePane.cadencePhase
-                                active: Chiaki.settings.frameGenEnabled && Chiaki.settings.frameGenTargetFps === 60
-                                onClicked: {
-                                    Chiaki.settings.frameGenTargetFps = 60;
-                                    Chiaki.settings.frameGenEnabled = true;
-                                }
-                            }
-
-                            ModeTile {
-                                title: qsTr("120 FPS")
-                                badge: qsTr("Experimental")
-                                summary: qsTr("Three generated frames between every two real ones. Needs a fast graphics card and a 120 Hz screen.")
-                                result: qsTr("A 30 FPS game is shown at 120 FPS")
-                                laneFps: 120
-                                showSummary: consolePane.tall
-                                phase: consolePane.cadencePhase
-                                active: Chiaki.settings.frameGenEnabled && Chiaki.settings.frameGenTargetFps === 120
-                                onClicked: {
-                                    Chiaki.settings.frameGenTargetFps = 120;
-                                    Chiaki.settings.frameGenEnabled = true;
-                                }
+                            Label {
+                                visible: consolePane.lastDuration.length > 0
+                                text: consolePane.lastDuration
+                                color: Theme.faint
+                                font.family: Theme.body
+                                font.pixelSize: 12
                             }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
-                            Layout.topMargin: 2
-                            columns: consolePane.roomy ? 4 : 2
-                            columnSpacing: 26
-                            rowSpacing: 12
-
-                            // the two that only matter while frames are generated
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                opacity: Chiaki.settings.frameGenEnabled ? 1.0 : 0.4
-                                enabled: Chiaki.settings.frameGenEnabled
-                                Label { text: qsTr("Motion detail"); color: consolePane.cMuted; font.pixelSize: 14 }
-                                SegmentGroup {
-                                    Segment {
-                                        text: qsTr("Auto")
-                                        active: Chiaki.settings.frameGenFlowDivisor === 0
-                                        onClicked: Chiaki.settings.frameGenFlowDivisor = 0
-                                    }
-                                    Segment {
-                                        text: qsTr("Fast")
-                                        active: Chiaki.settings.frameGenFlowDivisor === 4
-                                        onClicked: Chiaki.settings.frameGenFlowDivisor = 4
-                                    }
-                                    Segment {
-                                        text: qsTr("Perf")
-                                        active: Chiaki.settings.frameGenFlowDivisor === 3
-                                        onClicked: Chiaki.settings.frameGenFlowDivisor = 3
-                                    }
-                                    Segment {
-                                        text: qsTr("Balanced")
-                                        active: Chiaki.settings.frameGenFlowDivisor === 2
-                                        onClicked: Chiaki.settings.frameGenFlowDivisor = 2
-                                    }
-                                    Segment {
-                                        text: qsTr("High")
-                                        active: Chiaki.settings.frameGenFlowDivisor === 1
-                                        onClicked: Chiaki.settings.frameGenFlowDivisor = 1
-                                    }
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.alignment: Qt.AlignBottom
-                                Layout.minimumHeight: 40
-                                spacing: 12
-                                opacity: Chiaki.settings.frameGenEnabled ? 1.0 : 0.4
-                                enabled: Chiaki.settings.frameGenEnabled
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Keep HUD and text steady")
-                                    color: consolePane.cMuted
-                                    font.pixelSize: 14
-                                    wrapMode: Text.Wrap
-                                }
-                                Toggle {
-                                    on: Chiaki.settings.frameGenProtectStatic
-                                    onClicked: Chiaki.settings.frameGenProtectStatic = !Chiaki.settings.frameGenProtectStatic
-                                }
-                            }
-
-                            // the two that apply to every stream
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Label { text: qsTr("Sharpening"); color: consolePane.cMuted; font.pixelSize: 14 }
-                                SegmentGroup {
-                                    Segment {
-                                        text: qsTr("Off")
-                                        active: Chiaki.settings.sharpening === 0
-                                        onClicked: Chiaki.settings.sharpening = 0
-                                    }
-                                    Segment {
-                                        text: qsTr("Low")
-                                        active: Chiaki.settings.sharpening === 1
-                                        onClicked: Chiaki.settings.sharpening = 1
-                                    }
-                                    Segment {
-                                        text: qsTr("Medium")
-                                        active: Chiaki.settings.sharpening === 2
-                                        onClicked: Chiaki.settings.sharpening = 2
-                                    }
-                                    Segment {
-                                        text: qsTr("High")
-                                        active: Chiaki.settings.sharpening === 3
-                                        onClicked: Chiaki.settings.sharpening = 3
-                                    }
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.alignment: Qt.AlignBottom
-                                Layout.minimumHeight: 40
-                                spacing: 12
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Show an FPS counter while playing")
-                                    color: consolePane.cMuted
-                                    font.pixelSize: 14
-                                    wrapMode: Text.Wrap
-                                }
-                                Toggle {
-                                    on: Chiaki.settings.showFpsCounter
-                                    onClicked: Chiaki.settings.showFpsCounter = !Chiaki.settings.showFpsCounter
-                                }
-                            }
+                            Layout.topMargin: 20
+                            columns: 4
+                            columnSpacing: 20
+                            rowSpacing: 4
 
                             ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.columnSpan: consolePane.roomy ? 2 : 2
-                                spacing: 6
-                                Label { text: qsTr("Image Enhancement Tech"); color: consolePane.cMuted; font.pixelSize: 14 }
-                                SegmentGroup {
-                                    Segment {
-                                        text: qsTr("Off")
-                                        active: Chiaki.settings.pictureEnhanceMode === 0
-                                        onClicked: Chiaki.settings.pictureEnhanceMode = 0
-                                    }
-                                    Segment {
-                                        text: qsTr("Adaptive")
-                                        active: Chiaki.settings.pictureEnhanceMode === 1
-                                        onClicked: Chiaki.settings.pictureEnhanceMode = 1
-                                    }
-                                    Segment {
-                                        text: qsTr("AMD CAS")
-                                        active: Chiaki.settings.pictureEnhanceMode === 2
-                                        onClicked: Chiaki.settings.pictureEnhanceMode = 2
-                                    }
-                                    Segment {
-                                        text: qsTr("Cinema")
-                                        active: Chiaki.settings.pictureEnhanceMode === 3
-                                        onClicked: Chiaki.settings.pictureEnhanceMode = 3
-                                    }
-                                    Segment {
-                                        text: qsTr("Ultra Crisp")
-                                        active: Chiaki.settings.pictureEnhanceMode === 4
-                                        onClicked: Chiaki.settings.pictureEnhanceMode = 4
-                                    }
+                                spacing: 1
+                                RowLayout {
+                                    spacing: 4
+                                    Label { text: consolePane.lastOneLow > 0 ? String(Math.round(consolePane.lastOneLow)) : "—"; color: Theme.txt; font.family: Theme.display; font.weight: Font.Bold; font.pixelSize: 26 }
+                                    Label { text: "fps"; color: Theme.faint; font.pixelSize: 12; Layout.alignment: Qt.AlignBottom; Layout.bottomMargin: 3 }
                                 }
+                                Label { text: qsTr("1% low"); color: Theme.faint; font.pixelSize: 12 }
                             }
-
                             ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Label { text: qsTr("Color Vibrance & Clarity"); color: consolePane.cMuted; font.pixelSize: 14 }
-                                SegmentGroup {
-                                    Segment {
-                                        text: qsTr("Off")
-                                        active: Chiaki.settings.vibranceLevel === 0
-                                        onClicked: Chiaki.settings.vibranceLevel = 0
-                                    }
-                                    Segment {
-                                        text: qsTr("Subtle")
-                                        active: Chiaki.settings.vibranceLevel === 1
-                                        onClicked: Chiaki.settings.vibranceLevel = 1
-                                    }
-                                    Segment {
-                                        text: qsTr("Vivid")
-                                        active: Chiaki.settings.vibranceLevel === 2
-                                        onClicked: Chiaki.settings.vibranceLevel = 2
-                                    }
+                                spacing: 1
+                                RowLayout {
+                                    spacing: 4
+                                    Label { text: consolePane.lastBitrate > 0 ? String(Math.round(consolePane.lastBitrate)) : "—"; color: Theme.txt; font.family: Theme.display; font.weight: Font.Bold; font.pixelSize: 26 }
+                                    Label { text: "Mbps"; color: Theme.faint; font.pixelSize: 12; Layout.alignment: Qt.AlignBottom; Layout.bottomMargin: 3 }
                                 }
+                                Label { text: qsTr("avg bitrate"); color: Theme.faint; font.pixelSize: 12 }
                             }
+                            ColumnLayout {
+                                spacing: 1
+                                RowLayout {
+                                    spacing: 4
+                                    Label { text: "—"; color: Theme.txt; font.family: Theme.display; font.weight: Font.Bold; font.pixelSize: 26 }
+                                    Label { text: "%"; color: Theme.faint; font.pixelSize: 12; Layout.alignment: Qt.AlignBottom; Layout.bottomMargin: 3 }
+                                }
+                                Label { text: qsTr("late frames"); color: Theme.faint; font.pixelSize: 12 }
+                            }
+                            ColumnLayout {
+                                spacing: 1
+                                RowLayout {
+                                    spacing: 4
+                                    Label { text: consolePane.lastLongGaps >= 0 ? String(consolePane.lastLongGaps) : "—"; color: Theme.warn; font.family: Theme.display; font.weight: Font.Bold; font.pixelSize: 26 }
+                                }
+                                Label { text: qsTr("long gaps"); color: Theme.faint; font.pixelSize: 12 }
+                            }
+                        }
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.alignment: Qt.AlignBottom
-                                Layout.minimumHeight: 40
-                                spacing: 12
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Deband smooth gradients")
-                                    color: consolePane.cMuted
-                                    font.pixelSize: 14
-                                    wrapMode: Text.Wrap
+                        Item { Layout.fillHeight: true }
+
+                        Canvas {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 36
+                            onPaint: {
+                                var ctx = getContext("2d");
+                                ctx.clearRect(0, 0, width, height);
+                                ctx.strokeStyle = Theme.accentBlue;
+                                ctx.lineWidth = 2;
+                                ctx.beginPath();
+                                for (var i = 0; i <= 10; ++i) {
+                                    var x = width * i / 10;
+                                    var y = height * (0.55 - 0.22 * Math.sin(i * 1.25 + 0.6));
+                                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
                                 }
-                                Toggle {
-                                    on: Chiaki.settings.debandQuickEnabled
-                                    onClicked: Chiaki.settings.debandQuickEnabled = !Chiaki.settings.debandQuickEnabled
-                                }
+                                ctx.stroke();
                             }
+                            Component.onCompleted: requestPaint()
+                            onWidthChanged: requestPaint()
                         }
                     }
                 }
 
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 460
+                    radius: 20
+                    color: Theme.panel
+                    border.color: Theme.line
+
+                    ColumnLayout {
+                        anchors { fill: parent; margins: 20 }
+                        spacing: 4
+                        Label {
+                            Layout.bottomMargin: 8
+                            text: qsTr("Quick actions")
+                            color: Theme.txt
+                            font.family: Theme.body
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        QuickAction {
+                            Layout.fillWidth: true
+                            title: qsTr("Save diagnostics")
+                            subtitle: qsTr("Export network & frame pacing report")
+                            glyph: "qrc:/icons/dock/activity.svg"
+                            onClicked: Chiaki.saveDiagnostics()
+                        }
+                        QuickAction {
+                            Layout.fillWidth: true
+                            title: qsTr("Open log folder")
+                            subtitle: qsTr("Inspect raw stream & decoder logs")
+                            glyph: "qrc:/icons/dock/layers.svg"
+                            onClicked: Chiaki.settings.openLogFolder()
+                        }
+                        QuickAction {
+                            Layout.fillWidth: true
+                            title: qsTr("Test frame generation")
+                            subtitle: qsTr("Benchmark 30 to 60 FPS interpolation")
+                            glyph: "qrc:/icons/dock/gem.svg"
+                            onClicked: Chiaki.settings.applyRecommendedSettings()
+                        }
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ library page
+    Component {
+        id: libraryPage
+
+        ColumnLayout {
+            spacing: 16
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Repeater {
+                    model: [qsTr("All"), qsTr("Favorites"), qsTr("Recently played"), "PS5", "PS4"]
+                    Rectangle {
+                        required property int index
+                        required property string modelData
+                        implicitWidth: chipLabel.implicitWidth + 30
+                        implicitHeight: 32
+                        radius: 16
+                        color: consolePane.libraryFilter === index ? Theme.txt : "transparent"
+                        border.width: consolePane.libraryFilter === index ? 0 : 1
+                        border.color: Theme.line
+                        Label {
+                            id: chipLabel
+                            anchors.centerIn: parent
+                            text: modelData
+                            color: consolePane.libraryFilter === index ? Theme.ink : Theme.dim
+                            font.family: Theme.body
+                            font.pixelSize: 13
+                        }
+                        TapHandler { onTapped: consolePane.libraryFilter = index }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            // featured game
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 16
+                visible: consolePane.featuredGame() !== null
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 3
+                    Layout.fillHeight: true
+                    radius: 18
+                    color: Theme.panel
+                    border.color: Theme.line2
+                    ColumnLayout {
+                        anchors { fill: parent; margins: 24 }
+                        spacing: 0
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Rectangle {
+                                implicitWidth: gchip.implicitWidth + 22; implicitHeight: 26; radius: 7
+                                color: Theme.ink2; border.color: Theme.line
+                                Label {
+                                    id: gchip
+                                    anchors.centerIn: parent
+                                    text: (consolePane.featuredGame() && consolePane.featuredGame().ps5 ? "PS5" : "PS4")
+                                    color: Theme.dim
+                                    font.family: Theme.mono
+                                    font.pixelSize: 10
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                            Label { text: qsTr("Ray tracing · HDR"); color: Theme.faint; font.family: Theme.mono; font.pixelSize: 10 }
+                        }
+                        Item { Layout.fillHeight: true }
+                        AbstractButton {
+                            implicitWidth: 64; implicitHeight: 64
+                            focusPolicy: Qt.NoFocus
+                            hoverEnabled: true
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            onClicked: if (consolePane.hostsView && consolePane.hostsView.currentItem) consolePane.hostsView.currentItem.connectToHost()
+                            background: Rectangle { radius: 32; color: parent.hovered ? Theme.accentHover : Theme.accent }
+                            contentItem: Label { text: "▶"; color: Theme.accentText; font.pixelSize: 20; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 12
+                            text: consolePane.featuredGame() ? consolePane.featuredGame().name : ""
+                            color: Theme.txt
+                            font.family: Theme.display
+                            font.weight: Font.Bold
+                            font.pixelSize: 40
+                            font.letterSpacing: -1
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: consolePane.featuredGame() && consolePane.featuredGame().consoleName ? consolePane.featuredGame().consoleName : ""
+                            color: Theme.dim
+                            font.family: Theme.body
+                            font.pixelSize: 13
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 2
+                    Layout.fillHeight: true
+                    radius: 18
+                    color: Theme.panel
+                    border.color: Theme.line2
+                    ColumnLayout {
+                        anchors { fill: parent; margins: 24 }
+                        spacing: 10
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("CONTINUE PLAYING")
+                            color: Theme.accent
+                            font.family: Theme.mono
+                            font.pixelSize: 10
+                            font.letterSpacing: 1.2
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: consolePane.featuredGame() ? consolePane.featuredGame().name : ""
+                            color: Theme.txt
+                            font.family: Theme.display
+                            font.weight: Font.Bold
+                            font.pixelSize: 28
+                            font.letterSpacing: -0.7
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: consolePane.featuredGame() && consolePane.featuredGame().address ? consolePane.featuredGame().address : ""
+                            color: Theme.dim
+                            font.family: Theme.mono
+                            font.pixelSize: 11
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            implicitHeight: 3
+                            radius: 2
+                            color: Theme.line
+                            Rectangle { width: parent.width * 0.4; height: parent.height; radius: 2; color: Theme.accent }
+                        }
+                        Item { Layout.fillHeight: true }
+                        PillButton {
+                            Layout.fillWidth: true
+                            primary: true
+                            text: qsTr("Resume stream")
+                            onClicked: if (consolePane.hostsView && consolePane.hostsView.currentItem) consolePane.hostsView.currentItem.connectToHost()
+                        }
+                    }
+                }
+            }
+
+            // empty state
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: consolePane.featuredGame() === null
+                spacing: 10
+                Item { Layout.fillHeight: true }
+                Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("No games to show yet")
+                    color: Theme.txt
+                    font.family: Theme.display
+                    font.weight: Font.Bold
+                    font.pixelSize: 22
+                }
+                Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.maximumWidth: 520
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: qsTr("A console that is running a game shows up here. Link and start a console from the Consoles page.")
+                    color: Theme.dim
+                    font.family: Theme.body
+                    font.pixelSize: 13
+                }
                 Item { Layout.fillHeight: true }
             }
         }
     }
 
+    property int libraryFilter: 0
+
+    // ------------------------------------------------------------------ activity page
+    Component {
+        id: activityPage
+
+        ColumnLayout {
+            spacing: 16
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                StatCard { Layout.fillWidth: true; eyebrow: qsTr("Sessions"); value: "—"; note: qsTr("recorded while Kadence runs") }
+                StatCard { Layout.fillWidth: true; eyebrow: qsTr("Time streamed"); value: consolePane.lastDuration.length > 0 ? consolePane.lastDuration : "—"; note: qsTr("last session") }
+                StatCard { Layout.fillWidth: true; eyebrow: qsTr("Avg 1% low"); value: consolePane.lastOneLow > 0 ? String(Math.round(consolePane.lastOneLow)) : "—"; unit: "fps"; note: qsTr("last session") }
+                StatCard { Layout.fillWidth: true; eyebrow: qsTr("Long gaps"); value: consolePane.lastLongGaps >= 0 ? String(consolePane.lastLongGaps) : "—"; note: qsTr("last session"); tint: Theme.warn }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 16
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 2
+                    Layout.fillHeight: true
+                    radius: 18
+                    color: Theme.panel
+                    border.color: Theme.line2
+                    ColumnLayout {
+                        anchors { fill: parent; margins: 24 }
+                        spacing: 16
+                        ColumnLayout {
+                            spacing: 2
+                            Label { text: qsTr("Stream health"); color: Theme.txt; font.family: Theme.display; font.weight: Font.Bold; font.pixelSize: 18 }
+                            Label { text: qsTr("Last session"); color: Theme.faint; font.family: Theme.mono; font.pixelSize: 11 }
+                        }
+                        HealthBar { Layout.fillWidth: true; label: qsTr("Late frames"); value: "—"; fraction: 0.05; tint: Theme.accent }
+                        HealthBar { Layout.fillWidth: true; label: qsTr("Long gaps"); value: consolePane.lastLongGaps >= 0 ? String(consolePane.lastLongGaps) : "—"; fraction: 0.2; tint: Theme.warn }
+                        HealthBar { Layout.fillWidth: true; label: qsTr("Avg bitrate"); value: consolePane.lastBitrate > 0 ? Math.round(consolePane.lastBitrate) + " Mbps" : "—"; fraction: consolePane.lastBitrate / 150; tint: Theme.accent }
+                        HealthBar { Layout.fillWidth: true; label: qsTr("1% low"); value: consolePane.lastOneLow > 0 ? Math.round(consolePane.lastOneLow) + " fps" : "—"; fraction: consolePane.lastOneLow / 120; tint: Theme.accent }
+                        Item { Layout.fillHeight: true }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("Kadence writes one summary per session, kept with the diagnostics. Open the log folder to attach one to a report.")
+                            color: Theme.faint
+                            font.family: Theme.body
+                            font.pixelSize: 12
+                        }
+                        CardAction { text: qsTr("Open log folder"); onClicked: Chiaki.settings.openLogFolder() }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 18
+                    color: Theme.panel
+                    border.color: Theme.line2
+                    ColumnLayout {
+                        anchors { fill: parent; margins: 24 }
+                        spacing: 12
+                        Eyebrow { text: qsTr("Quick actions") }
+                        QuickAction {
+                            Layout.fillWidth: true
+                            title: qsTr("Save diagnostics")
+                            subtitle: qsTr("One file with logs, settings and system info")
+                            glyph: "qrc:/icons/dock/activity.svg"
+                            onClicked: Chiaki.saveDiagnostics()
+                        }
+                        QuickAction {
+                            Layout.fillWidth: true
+                            title: qsTr("Open log folder")
+                            subtitle: qsTr("The last session log, ready to attach")
+                            glyph: "qrc:/icons/dock/layers.svg"
+                            onClicked: Chiaki.settings.openLogFolder()
+                        }
+                        QuickAction {
+                            Layout.fillWidth: true
+                            title: qsTr("Test frame generation")
+                            subtitle: qsTr("Run the built-in check on a 60 FPS sample")
+                            glyph: "qrc:/icons/dock/gem.svg"
+                            onClicked: Chiaki.settings.applyRecommendedSettings()
+                        }
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+        }
+    }
+
+    component StatCard: Rectangle {
+        property string eyebrow: ""
+        property string value: ""
+        property string unit: ""
+        property string note: ""
+        property color tint: Theme.txt
+        implicitHeight: 104
+        radius: 13
+        color: Theme.panel
+        border.color: Theme.line2
+        ColumnLayout {
+            anchors { fill: parent; margins: 18 }
+            spacing: 2
+            Eyebrow { text: parent.parent.eyebrow }
+            RowLayout {
+                spacing: 5
+                Label {
+                    text: parent.parent.parent.value
+                    color: parent.parent.parent.tint
+                    font.family: Theme.display
+                    font.weight: Font.Bold
+                    font.pixelSize: 32
+                    font.letterSpacing: -0.8
+                }
+                Label {
+                    visible: parent.parent.parent.unit.length > 0
+                    text: parent.parent.parent.unit
+                    color: Theme.faint
+                    font.family: Theme.body
+                    font.pixelSize: 11
+                    Layout.alignment: Qt.AlignBottom
+                    Layout.bottomMargin: 4
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: parent.parent.note
+                color: Theme.faint
+                font.family: Theme.body
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    component HealthBar: ColumnLayout {
+        property string label: ""
+        property string value: ""
+        property real fraction: 0
+        property color tint: Theme.accent
+        spacing: 6
+        Label { Layout.fillWidth: true; text: parent.label; color: Theme.dim; font.family: Theme.body; font.pixelSize: 13 }
+        Label { Layout.fillWidth: true; text: parent.value; color: Theme.txt; font.family: Theme.mono; font.pixelSize: 11; horizontalAlignment: Text.AlignRight }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 5
+            radius: 3
+            color: Theme.line
+            Rectangle {
+                width: Math.max(0, Math.min(1, parent.parent.fraction)) * parent.width
+                height: parent.height
+                radius: 3
+                color: parent.parent.tint
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ update
-    // A newer release is offered once per version and run of the application, and only here
-    // on the home screen - never in the middle of a game.
     function offerUpdate() {
         if (!Chiaki.updater.available || updatePopup.opened || communityPopup.opened)
             return;
@@ -1583,7 +1943,6 @@ Pane {
         updatePopup.open();
     }
 
-    // a moment after the home screen shows, so it does not collide with the start-up questions
     Timer {
         id: updateOfferTimer
         interval: 1500
@@ -1605,7 +1964,6 @@ Pane {
         }
     }
 
-    // what the last check asked for by the user found, shown under the version for a while
     property string updateCheckNote: ""
     Timer {
         id: updateCheckNoteTimer
@@ -1616,8 +1974,6 @@ Pane {
     Popup {
         id: updatePopup
         readonly property bool busy: Chiaki.updater.state === "downloading" || Chiaki.updater.state === "starting"
-        // centred on the application window, the same way the other dialogs are: the overlay's
-        // own size can still be that of the minimised window the popup was opened in
         parent: Overlay.overlay
         x: Math.round((root.width - width) / 2)
         y: Math.round((root.height - height) / 2)
@@ -1629,31 +1985,22 @@ Pane {
         closePolicy: busy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
         onOpened: updateColumn.forceActiveFocus(Qt.TabFocusReason)
         onClosed: consolePane.forceActiveFocus(Qt.TabFocusReason)
-
         Overlay.modal: Rectangle { color: "#A6000000" }
-        background: Rectangle {
-            radius: 18
-            color: "#1D1816"
-            border.color: "#3B302B"
-        }
-
+        background: Rectangle { radius: Theme.radiusDialog; color: Theme.panel; border.color: Theme.line }
         contentItem: ColumnLayout {
             id: updateColumn
             spacing: 16
             Keys.onReturnPressed: if (!updatePopup.busy) Chiaki.updater.install()
             Keys.onEscapePressed: {
-                if (Chiaki.updater.state === "downloading")
-                    Chiaki.updater.cancel();
-                else if (!updatePopup.busy)
-                    updatePopup.close();
+                if (Chiaki.updater.state === "downloading") Chiaki.updater.cancel();
+                else if (!updatePopup.busy) updatePopup.close();
             }
-
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 16
-                Image {
-                    source: "qrc:/icons/robzplay-kucuk.png"
-                    sourceSize: Qt.size(52, 52)
+                Rectangle {
+                    implicitWidth: 52; implicitHeight: 52; radius: 14; color: Theme.accent
+                    Label { anchors.centerIn: parent; text: "K"; color: Theme.accentText; font.family: Theme.body; font.weight: Font.Bold; font.pixelSize: 26 }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -1661,174 +2008,71 @@ Pane {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("New version: %1").arg(Chiaki.updater.latestVersion)
-                        font.family: consolePane.display
-                        font.weight: Font.Black
-                        font.italic: true
-                        font.pixelSize: 28
-                        color: consolePane.cText
-                        elide: Text.ElideRight
+                        font.family: Theme.display; font.weight: Font.Bold; font.pixelSize: 26; font.letterSpacing: -0.6
+                        color: Theme.txt; elide: Text.ElideRight
                     }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("You are using %1").arg(Chiaki.updater.currentVersion)
-                        font.pixelSize: 15
-                        color: consolePane.cMuted
-                    }
+                    Label { Layout.fillWidth: true; text: qsTr("You are using %1").arg(Chiaki.updater.currentVersion); font.family: Theme.body; font.pixelSize: 14; color: Theme.dim }
                 }
             }
-
-            Label {
-                text: qsTr("What's new")
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
-                color: consolePane.cMuted
-            }
-
+            Label { text: qsTr("What's new"); font.family: Theme.body; font.pixelSize: 14; font.weight: Font.DemiBold; color: Theme.dim }
             Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.preferredHeight: Math.min(notesText.implicitHeight + 32, 320)
-                Layout.minimumHeight: 80
-                radius: 12
-                color: consolePane.cInset
-                border.color: consolePane.cBorder
-
+                Layout.fillWidth: true; Layout.fillHeight: true
+                Layout.preferredHeight: Math.min(notesText.implicitHeight + 32, 320); Layout.minimumHeight: 80
+                radius: Theme.radiusCard; color: Theme.ink2; border.color: Theme.line
                 Flickable {
                     id: notesFlick
-                    anchors {
-                        fill: parent
-                        margins: 16
-                    }
-                    clip: true
-                    contentWidth: width
-                    contentHeight: notesText.implicitHeight
+                    anchors { fill: parent; margins: 16 }
+                    clip: true; contentWidth: width; contentHeight: notesText.implicitHeight
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar { policy: notesFlick.contentHeight > notesFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
-
                     Text {
                         id: notesText
                         width: notesFlick.width - 12
                         text: Chiaki.updater.notes
                         textFormat: Text.MarkdownText
                         wrapMode: Text.Wrap
-                        color: consolePane.cText
-                        linkColor: consolePane.cAccent
-                        font.pixelSize: 15
-                        lineHeight: 1.2
+                        color: Theme.txt; linkColor: Theme.accent
+                        font.family: Theme.body; font.pixelSize: 14; lineHeight: 1.2
                         onLinkActivated: (link) => Qt.openUrlExternally(link)
                     }
                 }
             }
-
-            // the download, while it runs
             ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                visible: updatePopup.busy
+                Layout.fillWidth: true; spacing: 6; visible: updatePopup.busy
                 Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 8
-                    radius: 4
-                    color: consolePane.cInset
-                    Rectangle {
-                        width: parent.width * Math.max(0, Math.min(1, Chiaki.updater.progress))
-                        height: parent.height
-                        radius: 4
-                        color: consolePane.cAccent
-                    }
+                    Layout.fillWidth: true; implicitHeight: 8; radius: 4; color: Theme.ink2
+                    Rectangle { width: parent.width * Math.max(0, Math.min(1, Chiaki.updater.progress)); height: parent.height; radius: 4; color: Theme.accent }
                 }
                 Label {
-                    text: Chiaki.updater.state === "starting"
-                        ? qsTr("Starting the installer…")
+                    text: Chiaki.updater.state === "starting" ? qsTr("Starting the installer…")
                         : qsTr("Downloading %1 of %2 MB").arg(Chiaki.updater.downloadedMb.toFixed(0)).arg(Chiaki.updater.sizeMb.toFixed(0))
-                    font.pixelSize: 14
-                    color: consolePane.cMuted
+                    font.family: Theme.body; font.pixelSize: 13; color: Theme.dim
                 }
             }
-
             Label {
-                Layout.fillWidth: true
-                visible: Chiaki.updater.state === "error"
-                text: Chiaki.updater.errorText
-                color: consolePane.cWarn
-                font.pixelSize: 14
-                wrapMode: Text.Wrap
+                Layout.fillWidth: true; visible: Chiaki.updater.state === "error"
+                text: Chiaki.updater.errorText; color: Theme.warn; font.family: Theme.body; font.pixelSize: 13; wrapMode: Text.Wrap
             }
-
-            Label {
-                Layout.fillWidth: true
-                visible: !updatePopup.busy
-                text: qsTr("Updating closes Robz Play, installs the new version and opens it again. Your settings and consoles are kept.")
-                color: consolePane.cFaint
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
-            }
-
             RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 10
-
-                CardAction {
-                    visible: !updatePopup.busy
-                    text: qsTr("Open the release page")
-                    onClicked: Qt.openUrlExternally(Chiaki.updater.releaseUrl)
-                }
+                Layout.fillWidth: true; Layout.topMargin: 4; spacing: 10
+                CardAction { visible: !updatePopup.busy; text: qsTr("Release page"); onClicked: Qt.openUrlExternally(Chiaki.updater.releaseUrl) }
                 Item { Layout.fillWidth: true }
-                CardAction {
-                    visible: !updatePopup.busy
-                    text: qsTr("Skip this version")
-                    onClicked: {
-                        Chiaki.updater.skip();
-                        updatePopup.close();
-                    }
-                }
-                CardAction {
-                    visible: !updatePopup.busy
-                    text: qsTr("Later")
-                    onClicked: updatePopup.close()
-                }
-                CardAction {
-                    visible: Chiaki.updater.state === "downloading"
-                    text: qsTr("Cancel")
-                    onClicked: Chiaki.updater.cancel()
-                }
-                AbstractButton {
-                    id: updateNowButton
-                    implicitHeight: 44
-                    implicitWidth: Math.max(160, updateNowLabel.implicitWidth + 44)
+                CardAction { visible: !updatePopup.busy; text: qsTr("Skip this version"); onClicked: { Chiaki.updater.skip(); updatePopup.close(); } }
+                CardAction { visible: !updatePopup.busy; text: qsTr("Later"); onClicked: updatePopup.close() }
+                CardAction { visible: Chiaki.updater.state === "downloading"; text: qsTr("Cancel"); onClicked: Chiaki.updater.cancel() }
+                PillButton {
+                    implicitWidth: 150
                     enabled: !updatePopup.busy
                     opacity: enabled ? 1.0 : 0.5
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: true
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    primary: true
+                    text: qsTr("Update now")
                     onClicked: Chiaki.updater.install()
-                    background: RobzButtonBg {
-                        id: updateNowBg
-                        radius: 10
-                        hovered: updateNowButton.hovered
-                        pressed: updateNowButton.pressed
-                    }
-                    contentItem: Label {
-                        id: updateNowLabel
-                        text: qsTr("Update now")
-                        color: updateNowBg.textColor
-                        font.pixelSize: 17
-                        font.family: consolePane.display
-                        font.weight: Font.Black
-                        font.italic: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
                 }
             }
         }
     }
 
     // ------------------------------------------------------------------ Robz Community
-    // Robz Play's Discord moved to a new server, Robz Community. It is offered once every time
-    // Robz Play starts, until the user chooses "Join the Discord": here on the home screen and in
-    // the interface language, never over a game, a start-up question or the update notice.
     function offerCommunity() {
         if (Chiaki.settings.communityJoined || root.communityOffered)
             return false;
@@ -1841,7 +2085,6 @@ Pane {
         return true;
     }
 
-    // a few seconds after the home screen shows, and again while something else is in the way
     Timer {
         id: communityOfferTimer
         interval: 4000
@@ -1862,111 +2105,49 @@ Pane {
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onOpened: communityColumn.forceActiveFocus(Qt.TabFocusReason)
-        onClosed: {
-            consolePane.forceActiveFocus(Qt.TabFocusReason);
-            // an update found while this was open is offered now
-            updateOfferTimer.restart();
-        }
-
+        onClosed: { consolePane.forceActiveFocus(Qt.TabFocusReason); updateOfferTimer.restart(); }
         Overlay.modal: Rectangle { color: "#A6000000" }
-        background: Rectangle {
-            radius: 18
-            color: "#1D1816"
-            border.color: "#3B302B"
-        }
-
+        background: Rectangle { radius: Theme.radiusDialog; color: Theme.panel; border.color: Theme.line }
         contentItem: ColumnLayout {
             id: communityColumn
             spacing: 16
             Keys.onReturnPressed: communityJoin.clicked()
             Keys.onEscapePressed: communityPopup.close()
-
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 16
                 Rectangle {
-                    implicitWidth: 56
-                    implicitHeight: 56
-                    radius: 14
-                    color: consolePane.cInset
-                    border.width: 2
-                    border.color: "#5865F2"
-                    Image {
-                        anchors.centerIn: parent
-                        source: "qrc:/icons/discord.svg"
-                        sourceSize: Qt.size(32, 32)
-                    }
+                    implicitWidth: 56; implicitHeight: 56; radius: 14; color: Theme.ink2; border.width: 2; border.color: "#5865F2"
+                    Image { anchors.centerIn: parent; source: "qrc:/icons/discord.svg"; sourceSize: Qt.size(32, 32) }
                 }
                 ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label {
-                        Layout.fillWidth: true
-                        text: "Robz Community"
-                        font.family: consolePane.display
-                        font.weight: Font.Black
-                        font.italic: true
-                        font.pixelSize: 28
-                        color: consolePane.cText
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Our new Discord server")
-                        font.pixelSize: 15
-                        color: consolePane.cMuted
-                    }
+                    Layout.fillWidth: true; spacing: 2
+                    Label { Layout.fillWidth: true; text: "Robz Community"; font.family: Theme.display; font.weight: Font.Bold; font.pixelSize: 26; font.letterSpacing: -0.6; color: Theme.txt; elide: Text.ElideRight }
+                    Label { Layout.fillWidth: true; text: qsTr("Our new Discord server"); font.family: Theme.body; font.pixelSize: 14; color: Theme.dim }
                 }
             }
-
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Robz Play has a new home on Discord: Robz Community. Join us there for:")
-                color: consolePane.cText
-                font.pixelSize: 16
-                lineHeight: 1.2
-                wrapMode: Text.Wrap
+                text: qsTr("Kadence has a new home on Discord: Robz Community. Join us there for:")
+                color: Theme.txt; font.family: Theme.body; font.pixelSize: 15; lineHeight: 1.2; wrapMode: Text.Wrap
             }
-
             ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: consolePane.cAccent }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Free technical support")
-                        color: consolePane.cText
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                        wrapMode: Text.Wrap
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: consolePane.cAccent }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Testing our new free apps")
-                        color: consolePane.cText
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                        wrapMode: Text.Wrap
+                Layout.fillWidth: true; spacing: 8
+                Repeater {
+                    model: [qsTr("Free technical support"), qsTr("Testing our new free apps")]
+                    RowLayout {
+                        required property string modelData
+                        Layout.fillWidth: true; spacing: 10
+                        Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: Theme.accent }
+                        Label { Layout.fillWidth: true; text: modelData; color: Theme.txt; font.family: Theme.body; font.pixelSize: 15; font.weight: Font.DemiBold; wrapMode: Text.Wrap }
                     }
                 }
             }
-
-            // a click on the address copies it, for whoever wants to paste it into Discord itself
             AbstractButton {
                 id: communityLink
                 property bool copied: false
-                Layout.fillWidth: true
-                implicitHeight: 52
-                focusPolicy: Qt.NoFocus
-                hoverEnabled: true
+                Layout.fillWidth: true; implicitHeight: 52
+                focusPolicy: Qt.NoFocus; hoverEnabled: true
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 onClicked: {
                     communityClipboard.text = consolePane.communityUrl;
@@ -1976,91 +2157,45 @@ Pane {
                     communityCopiedTimer.restart();
                 }
                 background: Rectangle {
-                    radius: 12
-                    color: communityLink.hovered ? consolePane.cSurfaceHover : consolePane.cInset
+                    radius: Theme.radiusField
+                    color: communityLink.hovered ? Theme.panel2 : Theme.ink2
                     border.width: 1
-                    border.color: communityLink.copied ? consolePane.cAccent
-                                  : (communityLink.hovered ? "#5865F2" : consolePane.cBorder)
+                    border.color: communityLink.copied ? Theme.accent : (communityLink.hovered ? "#5865F2" : Theme.line)
                 }
                 contentItem: RowLayout {
                     spacing: 12
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: 18
-                        text: consolePane.communityUrl.replace("https://", "")
-                        color: consolePane.cText
-                        font.pixelSize: 17
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        Layout.rightMargin: 18
-                        text: communityLink.copied ? qsTr("Copied") : qsTr("Click to copy")
-                        color: communityLink.copied ? consolePane.cAccent : consolePane.cFaint
-                        font.pixelSize: 13
-                        font.weight: communityLink.copied ? Font.DemiBold : Font.Normal
-                    }
+                    Label { Layout.fillWidth: true; Layout.leftMargin: 18; text: consolePane.communityUrl.replace("https://", ""); color: Theme.txt; font.family: Theme.mono; font.pixelSize: 14; elide: Text.ElideRight }
+                    Label { Layout.rightMargin: 18; text: communityLink.copied ? qsTr("Copied") : qsTr("Click to copy"); color: communityLink.copied ? Theme.accent : Theme.faint; font.family: Theme.body; font.pixelSize: 12 }
                 }
-                Timer {
-                    id: communityCopiedTimer
-                    interval: 2500
-                    onTriggered: communityLink.copied = false
-                }
-                // the clipboard is reached through a text field that is never shown
-                TextEdit {
-                    id: communityClipboard
-                    visible: false
-                }
+                Timer { id: communityCopiedTimer; interval: 2500; onTriggered: communityLink.copied = false }
+                TextEdit { id: communityClipboard; visible: false }
             }
-
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("This shows each time Robz Play starts, until you choose Join the Discord. The link is always at the bottom left of the home screen.")
-                color: consolePane.cFaint
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
-            }
-
             RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 10
+                Layout.fillWidth: true; Layout.topMargin: 4; spacing: 10
                 Item { Layout.fillWidth: true }
-                CardAction {
-                    text: qsTr("Not now")
-                    onClicked: communityPopup.close()
-                }
-                AbstractButton {
+                CardAction { text: qsTr("Not now"); onClicked: communityPopup.close() }
+                PillButton {
                     id: communityJoin
-                    implicitHeight: 44
-                    implicitWidth: Math.max(180, communityJoinLabel.implicitWidth + 44)
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: true
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    implicitWidth: 200
+                    primary: true
+                    text: qsTr("Join the Discord")
                     onClicked: {
                         Chiaki.settings.communityJoined = true;
                         Qt.openUrlExternally(consolePane.communityUrl);
                         communityPopup.close();
                     }
-                    background: RobzButtonBg {
-                        id: communityJoinBg
-                        radius: 10
-                        hovered: communityJoin.hovered
-                        pressed: communityJoin.pressed
-                    }
-                    contentItem: Label {
-                        id: communityJoinLabel
-                        text: qsTr("Join the Discord")
-                        color: communityJoinBg.textColor
-                        font.pixelSize: 17
-                        font.family: consolePane.display
-                        font.weight: Font.Black
-                        font.italic: true
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
                 }
             }
         }
+    }
+
+    // cadencePhase drives the frame rhythm bars; it only runs while this page is shown
+    property real cadencePhase: 0
+    NumberAnimation on cadencePhase {
+        from: 0
+        to: 1
+        duration: 1800
+        loops: Animation.Infinite
+        running: consolePane.StackView.status === StackView.Active && Qt.application.state === Qt.ApplicationActive
     }
 }

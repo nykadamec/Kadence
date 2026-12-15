@@ -114,6 +114,9 @@ public:
 		int held = 0;
 		// Delay between a slot being due and its picture being shown.
 		double latency_us = 0.0;
+		// The delay is raised because the game is dipping below its frame rate (see
+		// setDipSmoothing): there is more room for the generated pictures of a hole.
+		bool dipping = false;
 	};
 
 	// `target_fps`: 60 shows one picture per slot of a 60 fps stream, 120 two.
@@ -129,6 +132,20 @@ public:
 
 	// Nothing is generated across what just happened (frames passed on untouched, an error).
 	void forgetPrevious() { have_previous = false; }
+
+	// Smoothing of dips below the game's frame rate (off unless switched on by the user).
+	//
+	// A picture that comes a slot late leaves a hole of three slots. Filled from the slot
+	// times alone, one generated picture goes in the middle of it: the picture before stays
+	// up for two slots and the new one follows after one, so the motion slows down and then
+	// jumps on. When the game dips like this DIP_TRIGGER times within DIP_WINDOW_US, the delay
+	// grows by one slot for as long as the game goes on dipping (DIP_HOLD_US after the last
+	// dip), and the hole gets a picture in every slot: three even steps. When the graphics
+	// card still cannot make them all, the ones it does make keep the positions that belong
+	// to their slots, so the motion goes on at one speed.
+	void setDipSmoothing(bool on);
+	// True while the delay is raised for dips (see setDipSmoothing).
+	bool dipping() const { return dip_mode; }
 
 	const StreamClock &streamClock() const { return clock; }
 	// Slots between two new pictures as the source typically delivers them (2 for a
@@ -160,6 +177,11 @@ private:
 	double latency_us = 0.0;
 	int fast_slew_left = 0;
 	double picture_late_us = 0.0;
+
+	bool smooth_dips = false;
+	bool dip_mode = false;
+	// when the dips were noticed (see setDipSmoothing); the oldest comes first
+	std::vector<uint64_t> dips;
 };
 
 } // namespace robzfg

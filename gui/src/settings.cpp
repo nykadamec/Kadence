@@ -854,6 +854,16 @@ void Settings::SetAudioBufferSize(unsigned int size)
 	settings.setValue("settings/audio_buffer_size", size);
 }
 
+unsigned int Settings::GetAudioBufferSizeSaved() const
+{
+	return settings.value("settings/audio_buffer_size_saved", 0).toUInt();
+}
+
+void Settings::SetAudioBufferSizeSaved(unsigned int size)
+{
+	settings.setValue("settings/audio_buffer_size_saved", size);
+}
+
 unsigned int Settings::GetWifiDroppedNotif() const
 {
 	return settings.value("settings/wifi_dropped_notif_percent", 3).toUInt();

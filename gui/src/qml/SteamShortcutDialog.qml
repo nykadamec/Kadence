@@ -17,7 +17,7 @@ DialogView {
     buttonEnabled: name.text.trim() && !opening
     function close() {
         root.closeDialog();
-        // Robz Play: no question about Remote Play via PSN follows (Settings > Remote play)
+        // Kadence: no question about Remote Play via PSN follows (Settings > Remote play)
     }
     onAccepted: {
         opening = true;
@@ -60,7 +60,7 @@ DialogView {
             C.TextField {
                 id: name
                 Layout.preferredWidth: 400
-                text: Chiaki.settings.currentProfile ? qsTr("Robz Play ") + Chiaki.settings.currentProfile: qsTr("Robz Play")
+                text: Chiaki.settings.currentProfile ? qsTr("Kadence ") + Chiaki.settings.currentProfile: qsTr("Kadence")
                 firstInFocusChain: true
             }
 

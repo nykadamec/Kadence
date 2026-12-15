@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QProcess>
 #include <QDateTime>
+#include <QSysInfo>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -126,6 +127,7 @@ void QmlSettings::setFrameGenEnabled(bool enabled)
 {
     settings->SetFrameGenEnabled(enabled);
     emit frameGenEnabledChanged();
+    emit lowLatencyModeChanged();
 }
 
 bool QmlSettings::showFpsCounter() const
@@ -192,6 +194,17 @@ void QmlSettings::setSuperResolution(int mode)
 {
     settings->SetSuperResolution(mode);
     emit superResolutionChanged();
+}
+
+QString QmlSettings::superResModel() const
+{
+    return settings->GetSuperResModel();
+}
+
+void QmlSettings::setSuperResModel(const QString &model)
+{
+    settings->SetSuperResModel(model);
+    emit superResModelChanged();
 }
 
 bool QmlSettings::macAwdlGuardEnabled() const
@@ -308,6 +321,18 @@ void QmlSettings::setFrameGenTargetFps(int fps)
     emit frameGenTargetFpsChanged();
 }
 
+// A4: 0 follows the monitor's refresh rate.
+int QmlSettings::frameGenTargetFpsRaw() const
+{
+    return settings->GetFrameGenTargetFpsRaw();
+}
+
+void QmlSettings::setFrameGenTargetFpsRaw(int fps)
+{
+    settings->SetFrameGenTargetFps(fps);
+    emit frameGenTargetFpsChanged();
+}
+
 bool QmlSettings::frameGenCompare() const
 {
     return settings->GetFrameGenCompare();
@@ -330,6 +355,17 @@ void QmlSettings::setFrameGenProtectStatic(bool enabled)
     emit frameGenProtectStaticChanged();
 }
 
+bool QmlSettings::frameGenDampFlicker() const
+{
+    return settings->GetFrameGenDampFlicker();
+}
+
+void QmlSettings::setFrameGenDampFlicker(bool enabled)
+{
+    settings->SetFrameGenDampFlicker(enabled);
+    emit frameGenDampFlickerChanged();
+}
+
 int QmlSettings::frameGenFlowDivisor() const
 {
     return settings->GetFrameGenFlowDivisor();
@@ -350,18 +386,120 @@ void QmlSettings::setFrameGenAutoScale(bool enabled)
 {
     settings->SetFrameGenAutoScale(enabled);
     emit frameGenAutoScaleChanged();
+    emit frameGenModelChanged();
+}
+
+QString QmlSettings::frameGenModel() const
+{
+    return settings->GetFrameGenModel();
+}
+
+void QmlSettings::setFrameGenModel(const QString &name)
+{
+    settings->SetFrameGenModel(name);
+    emit frameGenModelChanged();
+}
+
+bool QmlSettings::frameGenDipSmoothing() const
+{
+    return settings->GetFrameGenDipSmoothing();
+}
+
+void QmlSettings::setFrameGenDipSmoothing(bool enabled)
+{
+    settings->SetFrameGenDipSmoothing(enabled);
+    emit frameGenDipSmoothingChanged();
+}
+
+bool QmlSettings::frameGenForce30Fps() const
+{
+    return settings->GetFrameGenForce30Fps();
+}
+
+void QmlSettings::setFrameGenForce30Fps(bool enabled)
+{
+    settings->SetFrameGenForce30Fps(enabled);
+    emit frameGenForce30FpsChanged();
+}
+
+bool QmlSettings::frameGenTestMode() const
+{
+    return settings->GetFrameGenTestMode();
+}
+
+void QmlSettings::setFrameGenTestMode(bool enabled)
+{
+    settings->SetFrameGenTestMode(enabled);
+    emit frameGenTestModeChanged();
+}
+
+bool QmlSettings::autoReconnect() const
+{
+    return settings->GetAutoReconnect();
+}
+
+void QmlSettings::setAutoReconnect(bool enabled)
+{
+    settings->SetAutoReconnect(enabled);
+    emit autoReconnectChanged();
+}
+
+bool QmlSettings::hdrToSdr() const
+{
+    return settings->GetHdrToSdr();
+}
+
+void QmlSettings::setHdrToSdr(bool enabled)
+{
+    settings->SetHdrToSdr(enabled);
+    emit hdrToSdrChanged();
+}
+
+QString QmlSettings::lutPath() const
+{
+    return settings->GetLutPath();
+}
+
+void QmlSettings::setLutPath(const QString &path)
+{
+    settings->SetLutPath(path);
+    emit lutPathChanged();
+}
+
+bool QmlSettings::lowBitrateWarning() const
+{
+    return settings->GetLowBitrateWarning();
+}
+
+void QmlSettings::setLowBitrateWarning(bool enabled)
+{
+    settings->SetLowBitrateWarning(enabled);
+    emit lowBitrateWarningChanged();
+}
+
+bool QmlSettings::streamReport() const
+{
+    return settings->GetStreamReport();
+}
+
+void QmlSettings::setStreamReport(bool enabled)
+{
+    settings->SetStreamReport(enabled);
+    emit streamReportChanged();
 }
 
 bool QmlSettings::translateEnabled() const
 {
-    return settings->GetTranslateEnabled();
+    // Not read from the settings file: the translation is a deliberate action and must
+    // never switch itself on when the app opens. The switch only lasts for this run.
+    return translate_enabled;
 }
 
 void QmlSettings::setTranslateEnabled(bool enabled)
 {
-    if (enabled == translateEnabled())
+    if (enabled == translate_enabled)
         return;
-    settings->SetTranslateEnabled(enabled);
+    translate_enabled = enabled;
     emit translateEnabledChanged();
 }
 
@@ -535,6 +673,46 @@ void QmlSettings::setVSyncEnabled(bool enabled)
 {
     settings->SetVSyncEnabled(enabled);
     emit vSyncEnabledChanged();
+    emit lowLatencyModeChanged();
+}
+
+bool QmlSettings::lowLatencyMode() const
+{
+    return !settings->GetVSyncEnabled() && !settings->GetFrameGenEnabled();
+}
+
+void QmlSettings::setLowLatencyMode(bool enabled)
+{
+    if (lowLatencyMode() == enabled)
+        return;
+
+    settings->SetVSyncEnabled(!enabled);
+    settings->SetFrameGenEnabled(!enabled);
+
+    // Audio output is normally buffered at 50 ms with a 100 ms queue in front of
+    // it. Low latency mode drops that to 20 ms + 40 ms, which takes roughly
+    // 90 ms off the time between a sound being produced and being heard. The
+    // previous value is remembered so turning the mode off restores it, and a
+    // deliberately small buffer set by the slider is left alone.
+    if (enabled) {
+        const unsigned int current = settings->GetAudioBufferSize();
+        if (current > Settings::LowLatencyAudioBufferSize) {
+            settings->SetAudioBufferSizeSaved(current);
+            settings->SetAudioBufferSize(Settings::LowLatencyAudioBufferSize);
+            emit audioBufferSizeChanged();
+        }
+    } else {
+        const unsigned int saved = settings->GetAudioBufferSizeSaved();
+        if (saved > Settings::LowLatencyAudioBufferSize) {
+            settings->SetAudioBufferSize(saved);
+            settings->SetAudioBufferSizeSaved(0);
+            emit audioBufferSizeChanged();
+        }
+    }
+
+    emit lowLatencyModeChanged();
+    emit vSyncEnabledChanged();
+    emit frameGenEnabledChanged();
 }
 
 int QmlSettings::rumbleHapticsIntensity() const
@@ -977,7 +1155,7 @@ void QmlSettings::setRendererBackend(int backend)
         return;
 
     settings->SetRenderBackend(next_backend);
-    // the user's own choice: never undone by Robz Play's automatic Vulkan retry
+    // the user's own choice: never undone by Kadence's automatic Vulkan retry
     settings->SetVulkanFallbackVersion(QString());
     settings->SetVulkanStartupFailures(0);
     emit rendererBackendChanged();
@@ -1005,7 +1183,7 @@ bool QmlSettings::factoryReset()
     environment.insert(QStringLiteral("ROBZPLAY_FACTORY_RESET"), QString::number(QCoreApplication::applicationPid()));
     process.setProcessEnvironment(environment);
     if (!process.startDetached()) {
-        qWarning() << "Factory reset: could not start Robz Play again";
+        qWarning() << "Factory reset: could not start Kadence again";
         return false;
     }
     return true;
@@ -2080,15 +2258,99 @@ void QmlSettings::openLogFolder() const
 
 bool QmlSettings::diagnosticsAvailable() const
 {
-    return QFile::exists(QCoreApplication::applicationDirPath() + QStringLiteral("/Tani.bat"));
+    return true;
 }
 
 void QmlSettings::runDiagnostics() const
 {
-    // opened as a double click would: in its own window, which says where the file went
-    const QString bat = QCoreApplication::applicationDirPath() + QStringLiteral("/Tani.bat");
-    if (QFile::exists(bat))
-        QDesktopServices::openUrl(QUrl::fromLocalFile(bat));
+    // One file to send for support: system, settings and the tail of the latest stream log.
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    if (dir.isEmpty())
+        dir = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    if (dir.isEmpty())
+        return;
+    const QString path = QDir(dir).filePath(QStringLiteral("robzplay-diagnostics-%1.txt")
+        .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss")));
+
+    QString text;
+    text += QStringLiteral("Kadence diagnostics\n");
+    text += QStringLiteral("Version: %1\n").arg(QCoreApplication::applicationVersion());
+    text += QStringLiteral("When: %1\n").arg(QDateTime::currentDateTime().toString(Qt::ISODate));
+    text += QStringLiteral("System: %1 %2 (%3)\n").arg(QSysInfo::prettyProductName(), QSysInfo::productVersion(), QSysInfo::currentCpuArchitecture());
+    text += QStringLiteral("Qt: %1\n").arg(QString::fromLatin1(qVersion()));
+    text += QStringLiteral("Decoder: %1, hardware: %2\n").arg((int)settings->GetDecoder()).arg(settings->GetHardwareDecoder());
+    text += QStringLiteral("Video: %1x%2 @ %3 fps, %4 kbps\n")
+        .arg(settings->GetVideoProfileLocalPS5().width).arg(settings->GetVideoProfileLocalPS5().height)
+        .arg(settings->GetVideoProfileLocalPS5().max_fps).arg(settings->GetVideoProfileLocalPS5().bitrate);
+    text += QStringLiteral("Frame generation: %1, model %2, motion detail %3, target %4, dip smoothing %5, 30 fps lock %6\n")
+        .arg(settings->GetFrameGenEnabled() ? QStringLiteral("on") : QStringLiteral("off"))
+        .arg(settings->GetFrameGenModel())
+        .arg(settings->GetFrameGenFlowDivisor())
+        .arg(settings->GetFrameGenTargetFpsRaw() == 0 ? QStringLiteral("monitor")
+             : QString::number(settings->GetFrameGenTargetFps()) + QStringLiteral(" FPS"))
+        .arg(settings->GetFrameGenDipSmoothing() ? QStringLiteral("on") : QStringLiteral("off"))
+        .arg(settings->GetFrameGenForce30Fps() ? QStringLiteral("on") : QStringLiteral("off"));
+    text += QStringLiteral("Super resolution: %1, HDR to SDR: %2, LUT: %3\n")
+        .arg(settings->GetSuperResolution())
+        .arg(settings->GetHdrToSdr() ? QStringLiteral("on") : QStringLiteral("off"))
+        .arg(settings->GetLutPath().isEmpty() ? QStringLiteral("none") : settings->GetLutPath());
+    text += QStringLiteral("\n--- latest stream log ---\n");
+
+    const QString log_dir = GetLogBaseDir();
+    if (!log_dir.isEmpty()) {
+        QDir logs(log_dir);
+        logs.setNameFilters({QStringLiteral("chiaki_session_*.log")});
+        const QStringList files = logs.entryList(QDir::Files, QDir::Time);
+        if (!files.isEmpty()) {
+            QFile log(logs.filePath(files.first()));
+            if (log.open(QIODevice::ReadOnly)) {
+                const qint64 keep = 512 * 1024;
+                if (log.size() > keep)
+                    log.seek(log.size() - keep);
+                text += QString::fromUtf8(log.readAll());
+            }
+        }
+    }
+
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    out.write(text.toUtf8());
+    out.close();
+    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+QString QmlSettings::recommendedSettingsText() const
+{
+    const bool apple_silicon = QSysInfo::currentCpuArchitecture().contains(QStringLiteral("arm"), Qt::CaseInsensitive);
+    if (apple_silicon)
+        return tr("Apple Silicon: frame generation Auto, 60 FPS target, dip smoothing on, smart auto-scale on, CAS sharpening.");
+    return tr("Intel Mac: frame generation Performance motion detail, 60 FPS target, dip smoothing on, smart auto-scale on, CAS sharpening.");
+}
+
+void QmlSettings::applyRecommendedSettings()
+{
+    const bool apple_silicon = QSysInfo::currentCpuArchitecture().contains(QStringLiteral("arm"), Qt::CaseInsensitive);
+    // Frame generation on and kept light enough for the machine; everything that makes the
+    // picture smoother without costing frames. Super resolution stays off: it is the most
+    // expensive option and the stream is usually upscaled by the window anyway.
+    settings->SetFrameGenEnabled(true);
+    settings->SetFrameGenModel(apple_silicon ? "rife-v4.6" : "rife-v4.25-lite");
+    settings->SetFrameGenFlowDivisor(apple_silicon ? 0 : 3);
+    settings->SetFrameGenAutoScale(true);
+    settings->SetFrameGenTargetFps(60);
+    settings->SetFrameGenProtectStatic(true);
+    settings->SetFrameGenDampFlicker(true);
+    settings->SetFrameGenDipSmoothing(true);
+    settings->SetFrameGenForce30Fps(false);
+    settings->SetFrameGenTestMode(false);
+    settings->SetSuperResolution(0);
+    settings->SetSharpening(2);
+    settings->SetPictureEnhanceMode(2);
+    settings->SetDebandQuickEnabled(true);
+    settings->SetShowFpsCounter(true);
+    settings->SetShowStreamStats(true);
+    settings->SetHdrToSdr(true);
 }
 
 void QmlSettings::clearKeyMapping()
@@ -2322,10 +2584,12 @@ void QmlSettings::refreshAllKeys()
     emit showFpsCounterChanged();
     emit sharpeningChanged();
     emit superResolutionChanged();
+    emit superResModelChanged();
     emit languageChanged();
     emit communityJoinedChanged();
     emit frameGenTargetFpsChanged();
     emit frameGenProtectStaticChanged();
+    emit frameGenDampFlickerChanged();
     emit frameGenCompareChanged();
     emit streamerModeChanged();
 #ifdef CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE

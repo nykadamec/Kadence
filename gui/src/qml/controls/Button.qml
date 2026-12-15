@@ -2,12 +2,21 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
+import org.streetpea.chiaking
+
 Button {
     property bool firstInFocusChain: false
     property bool lastInFocusChain: false
     property bool sendOutput: false
+    // action buttons (the single control of a row) are filled with the accent
+    property bool filled: false
+    implicitHeight: 36
+    font.family: Theme.body
+    font.pixelSize: 14
+    font.weight: Font.DemiBold
 
-    Material.background: visualFocus ? Material.accent : undefined
+    Material.background: (filled || visualFocus) ? Theme.accent : undefined
+    Material.foreground: filled ? Theme.accentText : undefined
     Material.roundedScale: Material.SmallScale
 
     Component.onDestruction: {

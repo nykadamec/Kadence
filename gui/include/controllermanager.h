@@ -103,6 +103,10 @@ class Controller : public QObject
 		bool has_led;
 		bool micbutton_push;
 		uint16_t firmware_version;
+		// Trigger glitch filter (see HandleAxisEvent): a press that falls to zero for one
+		// sample is held until the next one, and released if nothing follows.
+		bool trigger_release_pending[2] = {false, false};
+		uint32_t trigger_release_deadline[2] = {0, 0};
 
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 		QMap<QPair<Sint64, Sint64>, uint8_t> touch_ids;

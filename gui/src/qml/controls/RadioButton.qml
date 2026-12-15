@@ -5,6 +5,8 @@ import QtQuick.Controls.Material
 RadioButton {
     property bool firstInFocusChain: false
     property bool lastInFocusChain: false
+    font.family: Theme.body
+    font.pixelSize: 14
 
     Keys.onPressed: (event) => {
         switch (event.key) {

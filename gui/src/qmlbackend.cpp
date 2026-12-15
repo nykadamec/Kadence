@@ -31,12 +31,19 @@
 #include <QMetaObject>
 #include <QtGlobal>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QPixmap>
 #include <QImageReader>
 #include <QProcessEnvironment>
 #include <QDesktopServices>
 #include <QtConcurrent>
 #include <QTimer>
+#include <QFile>
+#include <QDir>
+#include <QDateTime>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include "sessionlog.h"
 
 extern "C" {
 #include <chiaki/time.h>
@@ -52,7 +59,7 @@ static bool detailedVerboseTelemetryEnabled()
 
 #define CHIAKI_NOISY_DEBUG() if (!detailedVerboseTelemetryEnabled()) {} else qCDebug(chiakiGui)
 
-// Robz Play: once a minute the session log gets one line saying how the stream went: how
+// Kadence: once a minute the session log gets one line saying how the stream went: how
 // evenly the decoder delivered, how long frames took to come back from the GPU, how long
 // they waited for the window, and what the frame generation stage did. Stutter nobody was
 // watching when it happened can be read from that line afterwards.
@@ -85,6 +92,24 @@ const qint64 STREAM_HEALTH_SLOW_TRANSFER_US = 12000;
 const qint64 STREAM_HEALTH_SLOW_HANDOVER_US = 4000;
 
 StreamHealth stream_health;
+
+// What a whole session did, for the stream check shown when it ends (see SessionQuit).
+struct SessionTotals
+{
+    qint64 start_us = 0;
+    QString host;
+    unsigned int frames = 0;
+    int frames_lost = 0;
+    int frames_skipped = 0;
+    unsigned int recovered = 0;
+    unsigned int long_gaps = 0;
+    unsigned int bitrate_sum = 0;
+    unsigned int bitrate_samples = 0;
+    qint64 last_bitrate_us = 0;
+    double low_one_fps = 0.0;
+    double latency_ms = 0.0;
+};
+SessionTotals session_totals;
 // the way from frame generation's presenter thread to the window's thread (the event queue)
 std::atomic<unsigned int> handover_count{0};
 std::atomic<unsigned int> handover_slow{0};
@@ -98,6 +123,31 @@ void resetStreamHealth()
     handover_slow.store(0);
     handover_sum_us.store(0);
     handover_max_us.store(0);
+}
+
+// Kadence: the super resolution mode is only an output size. Keep it in one place so the
+// size chosen when a stream opens and the size applied live from the in-stream menu agree.
+void superResTargetForMode(int mode, int &width, int &height)
+{
+    switch (mode) {
+    case 1: // Auto - cheapest useful step above a typical 720p/1080p stream
+    case 2: // 1080p
+        width = 1920;
+        height = 1080;
+        break;
+    case 3: // 1440p
+        width = 2560;
+        height = 1440;
+        break;
+    case 4: // 4K
+        width = 3840;
+        height = 2160;
+        break;
+    default: // Off
+        width = 0;
+        height = 0;
+        break;
+    }
 }
 
 void noteHandover(qint64 handover_us)
@@ -126,6 +176,7 @@ void noteFrameCollected(qint64 now_us, int32_t frames_lost, int32_t frames_skipp
             health.gap_max_us = gap_us;
         if (gap_us > STREAM_HEALTH_LONG_GAP_US) {
             health.long_gaps++;
+            session_totals.long_gaps++;
             // rare enough (a few a minute) to write each one down with its time; a stream
             // that is nothing but gaps gets five lines a second at most
             static qint64 last_gap_log_us = 0;
@@ -138,12 +189,19 @@ void noteFrameCollected(qint64 now_us, int32_t frames_lost, int32_t frames_skipp
     }
     health.last_frame_us = now_us;
     health.frames++;
-    if (frames_lost > 0)
+    session_totals.frames++;
+    if (frames_lost > 0) {
         health.frames_lost += frames_lost;
-    if (frames_skipped > 0)
+        session_totals.frames_lost += frames_lost;
+    }
+    if (frames_skipped > 0) {
         health.frames_skipped += frames_skipped;
-    if (recovered)
+        session_totals.frames_skipped += frames_skipped;
+    }
+    if (recovered) {
         health.recovered++;
+        session_totals.recovered++;
+    }
 }
 
 void noteFrameTransfer(qint64 transfer_us)
@@ -442,24 +500,78 @@ void QmlRegist::regist_cb(ChiakiRegistEvent *event, void *user)
     }
 }
 
-static QString resolveFrameGenModelDir(const QString &model_name)
+// Where a frame generation model lives: the copy inside the app first, then the source tree
+// while developing. Empty when there is none.
+static QString findFrameGenModelDir(const QString &model_name)
 {
     const QString app_dir = QCoreApplication::applicationDirPath();
     const QStringList candidates = {
         app_dir + "/models/" + model_name,
         app_dir + "/../Resources/models/" + model_name,
         QDir::cleanPath(app_dir + "/../../../robzfg/models/" + model_name),
-        QDir::cleanPath(app_dir + "/../../../../robzfg/models/" + model_name)
+        QDir::cleanPath(app_dir + "/../../../../robzfg/models/" + model_name),
+        QDir::cleanPath(app_dir + "/../../../../../robzfg/models/" + model_name)
     };
     for (const QString &candidate : candidates) {
         if (QFileInfo::exists(candidate + "/flownet.param"))
             return candidate;
     }
-    return candidates.first();
+    return QString();
 }
 
-static QString resolveSuperResModelDir()
+// Every model that can be chosen: any folder in the app's models directory with a
+// flownet.param, so dropping another RIFE model in makes it selectable.
+static QStringList availableFrameGenModels()
 {
+    QStringList names;
+    const QString app_dir = QCoreApplication::applicationDirPath();
+    const QStringList dirs = {
+        app_dir + "/models",
+        app_dir + "/../Resources/models",
+        QDir::cleanPath(app_dir + "/../../../../../robzfg/models")
+    };
+    for (const QString &dir_path : dirs) {
+        const QDir dir(dir_path);
+        if (!dir.exists())
+            continue;
+        const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QString &name : entries) {
+            if (!names.contains(name) && QFileInfo::exists(dir.filePath(name + "/flownet.param")))
+                names.append(name);
+        }
+    }
+    names.sort();
+    return names;
+}
+
+static QString resolveFrameGenModelDir(const QString &model_name)
+{
+    const QString found = findFrameGenModelDir(model_name);
+    if (!found.isEmpty())
+        return found;
+    // The chosen model is not on this machine: use one that is, so frame generation keeps
+    // working instead of dropping out with "could not open ... flownet.param".
+    for (const QString &other : availableFrameGenModels()) {
+        const QString other_dir = findFrameGenModelDir(other);
+        if (!other_dir.isEmpty())
+            return other_dir;
+    }
+    return QCoreApplication::applicationDirPath() + "/models/" + model_name;
+}
+
+static QString resolveSuperResModelDir(const QString &model)
+{
+    // C1: the bundled model is made for anime. For real footage a model of the user's own
+    // is used when one sits in the app's data folder (realesrgan-x4: sr.param + sr.bin);
+    // without it the bundled one is kept rather than upscaling nothing.
+    if (model == "real") {
+        const QString user_dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            + "/models/realesrgan-x4";
+        if (QFileInfo::exists(user_dir + "/sr.param"))
+            return user_dir;
+        qCWarning(chiakiGui) << "No real-footage super resolution model in" << user_dir
+                             << "- using the bundled anime model";
+    }
     const QString app_dir = QCoreApplication::applicationDirPath();
     QStringList candidates = {
         app_dir + "/models/realesr-animevideov3-x4",
@@ -488,6 +600,8 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
 
     const char *uri = "org.streetpea.chiaking";
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);
+    // Kadence's design tokens (colours, type, radii) as a QML singleton.
+    qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/Theme.qml")), uri, 1, 0, "Theme");
     qmlRegisterUncreatableType<QmlMainWindow>(uri, 1, 0, "ChiakiWindow", {});
     qmlRegisterUncreatableType<QmlSettings>(uri, 1, 0, "ChiakiSettings", {});
     qmlRegisterUncreatableType<StreamSession>(uri, 1, 0, "ChiakiSession", {});
@@ -517,7 +631,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::debandQuickEnabledChanged, this, [this]() {
         this->window->setDebandQuickEnabled(this->settings->GetDebandQuickEnabled());
     });
-    // Robz Play: the screen translation follows its settings at once, also during a stream
+    // Kadence: the screen translation follows its settings at once, also during a stream
     auto apply_translation = [this]() {
         if (!this->window || !this->window->translation())
             return;
@@ -526,7 +640,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     };
     auto apply_translation_enabled = [this]() {
         if (this->window && this->window->translation())
-            this->window->translation()->setEnabled(this->settings->GetTranslateEnabled());
+            this->window->translation()->setEnabled(this->settings_qml->translateEnabled());
     };
     apply_translation();
     apply_translation_enabled();
@@ -534,28 +648,52 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::translateTargetChanged, this, apply_translation);
     connect(settings_qml, &QmlSettings::translateSourceChanged, this, apply_translation);
     connect(settings_qml, &QmlSettings::translateIntervalChanged, this, apply_translation);
+    // The translation belongs to one stream: when it ends, so does the translation. The
+    // next stream starts with it off until it is switched on by hand again.
+    connect(this, &QmlBackend::sessionChanged, this, [this](StreamSession *session) {
+        if (!session && this->settings_qml->translateEnabled())
+            this->settings_qml->setTranslateEnabled(false);
+    });
     refreshAwdlStatus();
     // the comparison view follows its switch at once, also during a stream
     framegen->setCompareSplit(settings->GetFrameGenCompare());
-    framegen->setCompareLabels(tr("%1 FPS · without frame generation"), tr("%1 FPS · Robz Play"));
+    framegen->setCompareLabels(tr("%1 FPS · without frame generation"), tr("%1 FPS · Kadence"));
     connect(settings_qml, &QmlSettings::frameGenCompareChanged, this, [this]() {
         framegen->setCompareSplit(this->settings->GetFrameGenCompare());
     });
     connect(settings_qml, &QmlSettings::languageChanged, this, [this]() {
-        framegen->setCompareLabels(tr("%1 FPS · without frame generation"), tr("%1 FPS · Robz Play"));
+        framegen->setCompareLabels(tr("%1 FPS · without frame generation"), tr("%1 FPS · Kadence"));
     });
-    // Robz Play: the new in-stream menu controls take effect without reconnecting.
+    // Kadence: the new in-stream menu controls take effect without reconnecting.
     connect(settings_qml, &QmlSettings::frameGenFlowDivisorChanged, this, [this]() {
         framegen->setFlowDivisor(this->settings->GetFrameGenFlowDivisor());
     });
     connect(settings_qml, &QmlSettings::frameGenTargetFpsChanged, this, [this]() {
-        framegen->setTargetFps(static_cast<unsigned int>(this->settings->GetFrameGenTargetFps()));
+        int target_fps = this->settings->GetFrameGenTargetFpsRaw();
+        if (target_fps == 0) {
+            QScreen *screen = this->window ? this->window->screen() : nullptr;
+            const double refresh_rate = screen && screen->refreshRate() > 1.0 ? screen->refreshRate() : 60.0;
+            target_fps = refresh_rate >= 100.0 ? 120 : 60;
+        }
+        framegen->setTargetFps(static_cast<unsigned int>(target_fps));
     });
     connect(settings_qml, &QmlSettings::frameGenAutoScaleChanged, this, [this]() {
         framegen->setAutoScale(this->settings->GetFrameGenAutoScale());
     });
     connect(settings_qml, &QmlSettings::frameGenProtectStaticChanged, this, [this]() {
         framegen->setProtectStatic(this->settings->GetFrameGenProtectStatic());
+    });
+    connect(settings_qml, &QmlSettings::frameGenDampFlickerChanged, this, [this]() {
+        framegen->setDampFlicker(this->settings->GetFrameGenDampFlicker());
+    });
+    connect(settings_qml, &QmlSettings::frameGenDipSmoothingChanged, this, [this]() {
+        framegen->setDipSmoothing(this->settings->GetFrameGenDipSmoothing());
+    });
+    connect(settings_qml, &QmlSettings::frameGenForce30FpsChanged, this, [this]() {
+        framegen->setForce30Fps(this->settings->GetFrameGenForce30Fps());
+    });
+    connect(settings_qml, &QmlSettings::frameGenTestModeChanged, this, [this]() {
+        framegen->setTestMode(this->settings->GetFrameGenTestMode());
     });
     connect(settings_qml, &QmlSettings::frameGenEnabledChanged, this, [this]() {
         const bool enabled = this->settings->GetFrameGenEnabled();
@@ -567,6 +705,29 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         }
         framegen->setEnabledLive(enabled);
     });
+    // Upscaling resolution can be changed from the stream menu without reconnecting.
+    connect(settings_qml, &QmlSettings::superResolutionChanged, this, [this]() {
+        int width = 0, height = 0;
+        superResTargetForMode(this->settings->GetSuperResolution(), width, height);
+        // A target that is not above the stream would only shrink the picture (the model is
+        // x4) - see frameGenConfig. Nothing to turn on then.
+        if (width > 0 && session_info.video_profile.width > 0
+            && width <= (int)session_info.video_profile.width
+            && height <= (int)session_info.video_profile.height) {
+            qCWarning(chiakiGui) << "Super resolution target is not above the"
+                                 << session_info.video_profile.width << "x"
+                                 << session_info.video_profile.height << "stream - leaving it off";
+            width = 0;
+            height = 0;
+        }
+        // Super resolution reads decoded frames on the CPU, so it needs the framegen stage
+        // to be running. If it is not, the new size is used with the next connection.
+        if (width > 0 && !framegen->enabled()) {
+            qCWarning(chiakiGui) << "Super resolution is only active while frame generation is running; it will start with the next connection";
+            return;
+        }
+        framegen->setSuperResTarget(width, height);
+    });
     if (qEnvironmentVariableIsSet("ROBZPLAY_FRAMEGEN_SELFTEST")) {
         FrameGenStage::Config selftest_config;
         selftest_config.enabled = true;
@@ -574,10 +735,11 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         selftest_config.flow_divisor = settings->GetFrameGenFlowDivisor();
         selftest_config.target_fps = static_cast<unsigned int>(settings->GetFrameGenTargetFps());
         selftest_config.protect_static = settings->GetFrameGenProtectStatic();
+        selftest_config.damp_flicker = settings->GetFrameGenDampFlicker();
         selftest_config.stream_fps = 60;
         if (qEnvironmentVariableIsSet("ROBZPLAY_SR_SELFTEST")) {
             selftest_config.superres_enabled = true;
-            selftest_config.superres_model_dir = resolveSuperResModelDir();
+            selftest_config.superres_model_dir = resolveSuperResModelDir(settings->GetSuperResModel());
             selftest_config.superres_target_width = 1920;
             selftest_config.superres_target_height = 1080;
         }
@@ -987,7 +1149,7 @@ void QmlBackend::teardownSession()
         QMetaObject::invokeMethod(frame_ctx, []() {}, Qt::BlockingQueuedConnection);
     }
 
-    // Robz Play: no frame can reach the frame generation stage any more; stop its worker.
+    // Kadence: no frame can reach the frame generation stage any more; stop its worker.
     // Frames it had already sent towards the window belong to a run that is now over.
     if (framegen)
         framegen->stop();
@@ -1004,21 +1166,49 @@ void QmlBackend::teardownSession()
     }
 }
 
+#ifdef Q_OS_MACOS
+namespace
+{
+// Kadence: what `ifconfig awdl0` says right now. Asked before touching the interface so a
+// stream does not bother the user for administrator rights when there is nothing to change.
+enum class AwdlState
+{
+    Unknown,
+    Up,
+    Down,
+};
+
+AwdlState queryAwdlState()
+{
+    QProcess proc;
+    proc.start(QStringLiteral("/sbin/ifconfig"), { QStringLiteral("awdl0") });
+    if (!proc.waitForFinished(1000))
+        return AwdlState::Unknown;
+    const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+    if (!out.contains(QStringLiteral("flags=")))
+        return AwdlState::Unknown;
+    const bool up = out.contains(QStringLiteral("<UP,")) || out.contains(QStringLiteral(",UP,")) || out.contains(QStringLiteral(",UP>"));
+    return up ? AwdlState::Up : AwdlState::Down;
+}
+}
+#endif
+
 void QmlBackend::refreshAwdlStatus()
 {
 #ifdef Q_OS_MACOS
-    QProcess proc;
-    proc.start(QStringLiteral("/sbin/ifconfig"), { QStringLiteral("awdl0") });
-    if (proc.waitForFinished(1000)) {
-        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
-        const bool is_up = out.contains(QStringLiteral("<UP,")) || out.contains(QStringLiteral(",UP,")) || out.contains(QStringLiteral(",UP>"));
-        awdl_active = is_up;
-        awdl_status_text = is_up
-            ? tr("AWDL active (AirDrop/Handoff may cause Wi-Fi stutter)")
-            : tr("AWDL paused (Wi-Fi optimized for low-latency gaming)");
-    } else {
+    switch (queryAwdlState()) {
+    case AwdlState::Up:
+        awdl_active = true;
+        awdl_status_text = tr("AWDL active (AirDrop/Handoff may cause Wi-Fi stutter)");
+        break;
+    case AwdlState::Down:
+        awdl_active = false;
+        awdl_status_text = tr("AWDL paused (Wi-Fi optimized for low-latency gaming)");
+        break;
+    case AwdlState::Unknown:
         awdl_active = false;
         awdl_status_text = tr("AWDL status unavailable");
+        break;
     }
     emit awdlStatusChanged();
 #endif
@@ -1027,6 +1217,51 @@ void QmlBackend::refreshAwdlStatus()
 void QmlBackend::setAwdlSuppressed(bool suppress)
 {
 #ifdef Q_OS_MACOS
+    // Kadence: the interface is often already where it is wanted. A session that ended badly
+    // leaves awdl0 down, and it can be down by hand as well, so running a privileged command (and
+    // asking for the password) just to repeat the current state is skipped.
+    const AwdlState state = queryAwdlState();
+    if (state == (suppress ? AwdlState::Down : AwdlState::Up)) {
+        if (!suppress)
+            awdl_suppressed_by_app = false;
+        qCInfo(chiakiGui) << "macOS AWDL guard: awdl0 already"
+                          << (suppress ? "down, nothing to disable" : "up, nothing to restore");
+        refreshAwdlStatus();
+        return;
+    }
+    runAwdlQuiet(suppress);
+#else
+    Q_UNUSED(suppress);
+#endif
+}
+
+#ifdef Q_OS_MACOS
+void QmlBackend::runAwdlQuiet(bool suppress)
+{
+    // A sudoers rule such as
+    //   dominikadamec ALL=(root) NOPASSWD: /sbin/ifconfig awdl0 down, /sbin/ifconfig awdl0 up
+    // lets this run without a prompt. Without the rule sudo refuses (-n keeps it from asking on
+    // the terminal) and the administrator prompt below does the job as before.
+    QProcess *proc = new QProcess(this);
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+        [this, proc, suppress](int exitCode, QProcess::ExitStatus exitStatus) {
+            proc->deleteLater();
+            if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                awdl_suppressed_by_app = suppress;
+                qCInfo(chiakiGui) << "macOS AWDL guard:" << (suppress ? "awdl0 disabled for low-latency stream" : "awdl0 restored");
+                refreshAwdlStatus();
+                return;
+            }
+            qCInfo(chiakiGui) << "macOS AWDL guard: no passwordless sudo rule, asking for administrator access";
+            runAwdlPrompt(suppress);
+        });
+    proc->start(QStringLiteral("/usr/bin/sudo"),
+        { QStringLiteral("-n"), QStringLiteral("/sbin/ifconfig"), QStringLiteral("awdl0"),
+          suppress ? QStringLiteral("down") : QStringLiteral("up") });
+}
+
+void QmlBackend::runAwdlPrompt(bool suppress)
+{
     const QString cmd = suppress ? QStringLiteral("/sbin/ifconfig awdl0 down") : QStringLiteral("/sbin/ifconfig awdl0 up");
     const QString script = QStringLiteral("do shell script \"%1\" with administrator privileges").arg(cmd);
     QProcess *proc = new QProcess(this);
@@ -1035,17 +1270,17 @@ void QmlBackend::setAwdlSuppressed(bool suppress)
             proc->deleteLater();
             if (exitStatus == QProcess::NormalExit && exitCode == 0) {
                 awdl_suppressed_by_app = suppress;
-                qCInfo(chiakiGui) << "macOS AWDL guard:" << (suppress ? "awdl0 disabled for low-latency stream" : "awdl0 restored");
+                qCInfo(chiakiGui) << "macOS AWDL guard:" << (suppress ? "awdl0 disabled for low-latency stream" : "awdl0 restored")
+                                  << "(administrator prompt)";
             } else {
                 qCWarning(chiakiGui) << "macOS AWDL guard command failed or cancelled (exit code" << exitCode << ")";
             }
             refreshAwdlStatus();
         });
     proc->start(QStringLiteral("/usr/bin/osascript"), { QStringLiteral("-e"), script });
-#else
-    Q_UNUSED(suppress);
-#endif
 }
+#endif
+
 
 QmlMainWindow *QmlBackend::qmlWindow() const
 {
@@ -1456,41 +1691,49 @@ void QmlBackend::startSession(bool emit_session_changed)
     sleep_inhibit->inhibit();
 }
 
-FrameGenStage::Config QmlBackend::frameGenConfig(unsigned int stream_fps) const
+FrameGenStage::Config QmlBackend::frameGenConfig(unsigned int stream_fps, int stream_width, int stream_height) const
 {
     FrameGenStage::Config framegen_config;
     framegen_config.enabled = settings->GetFrameGenEnabled();
     framegen_config.model_dir = resolveFrameGenModelDir(settings->GetFrameGenModel());
     framegen_config.flow_divisor = settings->GetFrameGenFlowDivisor();
     framegen_config.auto_scale = settings->GetFrameGenAutoScale();
-    framegen_config.target_fps = static_cast<unsigned int>(settings->GetFrameGenTargetFps());
+    // A4: with "follow the monitor", the target is the screen's refresh rate, so the
+    // cadence of generated frames matches the display's (60 on a 60 Hz screen, 120 on a
+    // ProMotion one) instead of a fixed choice.
+    unsigned int target_fps = static_cast<unsigned int>(settings->GetFrameGenTargetFpsRaw());
+    if (target_fps == 0) {
+        QScreen *screen = window ? window->screen() : nullptr;
+        const double refresh_rate = screen && screen->refreshRate() > 1.0 ? screen->refreshRate() : 60.0;
+        target_fps = refresh_rate >= 100.0 ? 120u : 60u;
+    }
+    framegen_config.target_fps = target_fps;
     framegen_config.protect_static = settings->GetFrameGenProtectStatic();
+    framegen_config.damp_flicker = settings->GetFrameGenDampFlicker();
+    framegen_config.smooth_dips = settings->GetFrameGenDipSmoothing();
+    framegen_config.force_30fps = settings->GetFrameGenForce30Fps();
+    framegen_config.test_mode = settings->GetFrameGenTestMode();
     framegen_config.stream_fps = stream_fps;
-    // Robz Play AI super resolution: the mode selects the output size. Auto keeps the
-    // cheapest useful step above a typical 720p/1080p stream.
-    switch (settings->GetSuperResolution()) {
-    case 1: // Auto
-        framegen_config.superres_target_width = 1920;
-        framegen_config.superres_target_height = 1080;
-        break;
-    case 2: // 1080p
-        framegen_config.superres_target_width = 1920;
-        framegen_config.superres_target_height = 1080;
-        break;
-    case 3: // 1440p
-        framegen_config.superres_target_width = 2560;
-        framegen_config.superres_target_height = 1440;
-        break;
-    case 4: // 4K
-        framegen_config.superres_target_width = 3840;
-        framegen_config.superres_target_height = 2160;
-        break;
-    default:
-        break;
+    // Kadence AI super resolution: the mode selects the output size. The bundled model is
+    // x4, so a target that is not larger than the stream would first shrink the picture to a
+    // quarter (480x270 from 1080p) and then upscale it back - worse than the stream itself,
+    // and a full model run per frame for nothing. Skipped in that case.
+    superResTargetForMode(settings->GetSuperResolution(),
+        framegen_config.superres_target_width, framegen_config.superres_target_height);
+    if (framegen_config.superres_target_width > 0
+        && stream_width > 0 && stream_height > 0
+        && framegen_config.superres_target_width <= stream_width
+        && framegen_config.superres_target_height <= stream_height) {
+        qCInfo(chiakiGui) << "Super resolution target" << framegen_config.superres_target_width
+                          << "x" << framegen_config.superres_target_height
+                          << "is not above the" << stream_width << "x" << stream_height
+                          << "stream - leaving it off";
+        framegen_config.superres_target_width = 0;
+        framegen_config.superres_target_height = 0;
     }
     if (framegen_config.superres_target_width > 0) {
         framegen_config.superres_enabled = true;
-        framegen_config.superres_model_dir = resolveSuperResModelDir();
+        framegen_config.superres_model_dir = resolveSuperResModelDir(settings->GetSuperResModel());
     }
     return framegen_config;
 }
@@ -1512,6 +1755,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
     session_info = connect_info;
     session_ever_connected = false;
+    // A stream that drops is picked up again on its own (see SessionQuit), unless the user
+    // ends it.
+    session_stop_requested = false;
+    session_totals = SessionTotals();
+    session_totals.start_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+    session_totals.host = connect_info.host;
+    latency_anchor_us.store(-1);
+    latency_test_until_us.store(0);
 #ifdef Q_OS_MACOS
     if (settings->GetMacAwdlGuardEnabled() && !awdl_suppressed_by_app) {
         setAwdlSuppressed(true);
@@ -1520,7 +1771,9 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     window->setStreamMaxFPS(connect_info.video_profile.max_fps);
     disable_zero_copy = !settings->GetUseZeroCopy();
     {
-        const FrameGenStage::Config framegen_config = frameGenConfig(connect_info.video_profile.max_fps);
+        const FrameGenStage::Config framegen_config = frameGenConfig(connect_info.video_profile.max_fps,
+                                                                      (int)connect_info.video_profile.width,
+                                                                      (int)connect_info.video_profile.height);
         if (framegen_config.enabled) {
             // frame generation reads the decoded picture, so frames must come back from the GPU
             disable_zero_copy = true;
@@ -1718,6 +1971,15 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             const int32_t frames_skipped = chiaki_ffmpeg_decoder_take_superseded(decoder);
             const qint64 prepare_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             noteFrameCollected(prepare_begin_us, frames_lost, frames_skipped, frame.recovered);
+            noteStreamLatency(prepare_begin_us, frame.pts, framegen);
+            if (session_totals.last_bitrate_us == 0 || prepare_begin_us - session_totals.last_bitrate_us >= 1000000) {
+                session_totals.last_bitrate_us = prepare_begin_us;
+                const double mbps = session->GetMeasuredBitrate();
+                if (mbps > 0.0) {
+                    session_totals.bitrate_sum += (unsigned int)std::lround(mbps * 10.0);
+                    session_totals.bitrate_samples++;
+                }
+            }
             if (!prepareFrameForPresentation(frame, use_opengl_renderer))
             {
                 av_frame_free(&frame.frame);
@@ -1738,9 +2000,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
             const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             if (framegen && framegen->enabled()) {
+                // Keep the sound with the picture: frame generation holds the picture back,
+                // so the audio queue is held back by the same amount.
+                session->SetAudioSyncDelay((int)std::lround(framegen->outputLatencyMs()));
                 framegen->submit(frame, frames_lost, delivery_us, frames_skipped);
                 continue;
             }
+            session->SetAudioSyncDelay(0);
             QmlMainWindow *target_window = window;
             QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
                 target_window->presentFrame(frame, frames_lost, delivery_us);
@@ -1753,22 +2019,40 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         if (session != session_for_connections)
             return;
 
-        // Robz Play: the console took the session request, but the stream did not open. A console
+        // Kadence: the console took the session request, but the stream did not open. A console
         // that has just woken up does this, and pressing Play again a moment later works. That
         // second press is made here, once, instead of an error and the way back to the home screen.
         const bool retry_connect = connect_retry_left > 0 && !session_ever_connected && session_info.duid.isEmpty()
             && (reason == CHIAKI_QUIT_REASON_CTRL_UNKNOWN || reason == CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED
                 || reason == CHIAKI_QUIT_REASON_CTRL_CONNECTION_REFUSED || reason == CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN);
+        // Stream auto-recovery: a stream that was running and dropped (the network went
+        // away, the console hiccuped) is picked up again without going back to the home
+        // screen. The user ending the stream is not one of these, and neither is the console
+        // shutting down or the network staying away: two attempts, then the error is shown.
+        const bool auto_recover = !retry_connect && !session_stop_requested && session_ever_connected
+            && auto_reconnect_left > 0 && settings->GetAutoReconnect()
+            && chiaki_quit_reason_is_error(reason)
+            && reason != CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN
+            && reason != CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN
+            && reason != CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED
+            && reason != CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE;
         if (retry_connect) {
             connect_retry_left--;
-            qCWarning(chiakiGui) << "Robz Play: the stream did not open (" << chiaki_quit_reason_string(reason) << "); connecting once more";
+            qCWarning(chiakiGui) << "Kadence: the stream did not open (" << chiaki_quit_reason_string(reason) << "); connecting once more";
+        } else if (auto_recover) {
+            auto_reconnect_left--;
+            qCWarning(chiakiGui) << "Kadence: the stream dropped (" << chiaki_quit_reason_string(reason)
+                                 << "); reconnecting, " << auto_reconnect_left << " attempts left";
         } else if (chiaki_quit_reason_is_error(reason)) {
             QString m = tr("Chiaki Session has quit") + ":\n" + chiaki_quit_reason_string(reason);
             if (!reason_str.isEmpty())
                 m += "\n" + tr("Reason") + ": \"" + reason_str + "\"";
-            // Robz Play: the console never took the connection; what most often helps
+            // Kadence: the console never took the connection; what most often helps
             if (reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN || reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED)
                 m += "\n\n" + tr("The PS5 did not accept the connection. If it is in rest mode, press the PS button on its controller to wake it, then press Play again.");
+            // D2: the console refused because a session is already open somewhere.
+            if (reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE)
+                m += "\n\n" + tr("The console already has a Remote Play connection open — the PS Remote Play app, another computer, or a session that did not close. Close it there, then press Play again.");
             emit sessionError(tr("Session has quit"), m);
         }
 
@@ -1782,11 +2066,44 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             logged_hw_transfer_failures.clear();
         }
 
+        // The stream check (SmoovPlay shows one): a short summary of the session, shown once
+        // the picture is gone. Only for a session the user ended; a dropped stream already
+        // has its own message.
+        QString stream_report;
+        if (session_stop_requested && session_ever_connected && settings->GetStreamReport()
+            && session_totals.start_us > 0 && session_totals.frames > 0) {
+            const double minutes = (double)(static_cast<qint64>(chiaki_time_now_monotonic_us()) - session_totals.start_us) / 60000000.0;
+            const double avg_mbps = session_totals.bitrate_samples
+                ? (double)session_totals.bitrate_sum / session_totals.bitrate_samples / 10.0 : 0.0;
+            stream_report = tr("The console sent %1 FPS over %2 minutes.").arg(
+                minutes > 0.0 ? QString::number((double)session_totals.frames / (minutes * 60.0), 'f', 0) : QStringLiteral("0"))
+                .arg(minutes, 0, 'f', 1);
+            stream_report += "\n" + tr("Frames: %1, lost on the way: %2, skipped by the decoder: %3, recovered: %4.")
+                .arg(session_totals.frames).arg(session_totals.frames_lost)
+                .arg(session_totals.frames_skipped).arg(session_totals.recovered);
+            stream_report += "\n" + tr("Hitches (more than 50 ms between frames): %1.").arg(session_totals.long_gaps);
+            if (avg_mbps > 0.0)
+                stream_report += "\n" + tr("Average bitrate: %1 Mbps.").arg(avg_mbps, 0, 'f', 1);
+            if (framegen && framegen->enabled()) {
+                const double low = framegen->lowOneFps();
+                const double latency = framegen->outputLatencyMs();
+                if (low > 0.0)
+                    stream_report += "\n" + tr("1%% low: %1 FPS.").arg((int)std::lround(low));
+                if (latency > 0.0)
+                    stream_report += "\n" + tr("Picture delay: %1 ms.").arg((int)std::lround(latency));
+            }
+        }
+
         teardownSession();
         emit sessionChanged(session);
 
         sleep_inhibit->release();
         setDiscoveryEnabled(true);
+        if (!stream_report.isEmpty()) {
+            QTimer::singleShot(600, this, [this, stream_report]() {
+                emit error(tr("Stream check"), stream_report);
+            });
+        }
 #ifdef Q_OS_WINDOWS
         qCInfo(chiakiGui) << "Checking sleep state: ";
         if(windows_wake_sleep->getWakeState() == WindowsWakeState::Awake)
@@ -1794,11 +2111,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         else
             windows_wake_sleep->setWakeState(WindowsWakeState::Sleeping);
 #endif
-        if (retry_connect) {
-            emit error(tr("Connecting again"), tr("The console was not ready yet. Trying once more."));
+        if (retry_connect || auto_recover) {
+            if (retry_connect)
+                emit error(tr("Connecting again"), tr("The console was not ready yet. Trying once more."));
+            else
+                emit error(tr("Reconnecting"), tr("The stream dropped. Connecting to the console again, attempt %1 of 2.").arg(3 - auto_reconnect_left));
             // a new session from the settings, as the user's own second press would make it
             const StreamSessionConnectInfo previous = session_info;
-            QTimer::singleShot(2000, this, [this, previous]() {
+            QTimer::singleShot(retry_connect ? 2000 : 3000, this, [this, previous]() {
                 if (session)
                     return;
                 createSession({
@@ -1845,6 +2165,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
         if (session_for_connections->IsConnected()) {
             session_ever_connected = true;
+            // two fresh attempts for the stream that has just started
+            auto_reconnect_left = 2;
             setDiscoveryEnabled(false);
         }
     });
@@ -2285,6 +2607,8 @@ void QmlBackend::stopSession(bool sleep)
     if (!session)
         return;
 
+    // The user ended the stream: it must not be picked up again on its own.
+    session_stop_requested = true;
     if (!session_info.nickname.isEmpty())
     {
         waking_sleeping_nicknames.append(session_info.nickname);
@@ -2305,6 +2629,7 @@ void QmlBackend::sessionGoHome()
     if (!session)
         return;
 
+    session_stop_requested = true;
     session->GoHome();
 }
 
@@ -2352,9 +2677,125 @@ bool QmlBackend::handlePsnLoginRedirect(const QUrl &url)
     return true;
 }
 
-void QmlBackend::stopAutoConnect()
+void QmlBackend::startLatencyTest()
 {
-    auto_connect_mac = {};
+    latency_test_until_us.store(static_cast<qint64>(chiaki_time_now_monotonic_us()) + 5000000);
+    latency_sum_us.store(0);
+    latency_worst_us.store(0);
+    latency_picture_sum_us.store(0);
+    latency_samples.store(0);
+    emit error(tr("Latency test"), tr("Measuring for five seconds. Keep playing as usual; the result follows when it is done."));
+}
+
+void QmlBackend::noteStreamLatency(qint64 now_us, double pts, FrameGenStage *framegen)
+{
+    if (pts < 0.0)
+        return;
+    const qint64 candidate = now_us - static_cast<qint64>(std::llround(pts * 1000000.0));
+    qint64 anchor = latency_anchor_us.load();
+    while (anchor < 0 || candidate < anchor) {
+        if (latency_anchor_us.compare_exchange_weak(anchor, candidate))
+            break;
+    }
+    anchor = latency_anchor_us.load();
+    const qint64 until = latency_test_until_us.load();
+    if (until == 0 || now_us >= until) {
+        if (until != 0 && latency_test_until_us.exchange(0) != 0) {
+            const int samples = latency_samples.load();
+            if (samples > 0) {
+                const double network_ms = (double)latency_sum_us.load() / samples / 1000.0;
+                const double worst_ms = (double)latency_worst_us.load() / 1000.0;
+                const double picture_ms = framegen && framegen->enabled()
+                    ? (double)latency_picture_sum_us.load() / samples / 1000.0 : 0.0;
+                const double generation_ms = framegen && framegen->enabled() ? framegen->outputLatencyMs() : 0.0;
+                QString result = tr("Remote Play (network, jitter buffer and decoding): %1 ms on average, %2 ms at the worst.")
+                    .arg(network_ms, 0, 'f', 0).arg(worst_ms, 0, 'f', 0);
+                if (framegen && framegen->enabled()) {
+                    result += "\n" + tr("Frame generation adds %1 ms of picture delay (measured %2 ms from decoded picture to the window).")
+                        .arg((int)std::lround(generation_ms)).arg((int)std::lround(picture_ms));
+                }
+                QMetaObject::invokeMethod(this, [this, result]() {
+                    emit error(tr("Latency test"), result);
+                }, Qt::QueuedConnection);
+            }
+        }
+        return;
+    }
+    const qint64 lag = candidate - anchor;
+    latency_sum_us.fetch_add(lag);
+    latency_samples.fetch_add(1);
+    qint64 worst = latency_worst_us.load();
+    while (lag > worst && !latency_worst_us.compare_exchange_weak(worst, lag)) {
+    }
+    if (framegen)
+        latency_picture_sum_us.fetch_add(static_cast<qint64>(framegen->outputLatencyMs() * 1000.0));
+}
+
+QString QmlBackend::saveDiagnostics()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    if (dir.isEmpty())
+        dir = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    if (dir.isEmpty())
+        return QString();
+    const QString path = QDir(dir).filePath(
+        QStringLiteral("robzplay-diagnostics-%1.txt").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss")));
+
+    QString text;
+    text += QStringLiteral("Kadence diagnostics\n");
+    text += QStringLiteral("Version: %1\n").arg(QGuiApplication::applicationVersion());
+    text += QStringLiteral("When: %1\n").arg(QDateTime::currentDateTime().toString(Qt::ISODate));
+    text += QStringLiteral("System: %1 %2 (%3)\n").arg(QSysInfo::prettyProductName(), QSysInfo::productVersion(), QSysInfo::currentCpuArchitecture());
+    text += QStringLiteral("Qt: %1\n").arg(QString::fromLatin1(qVersion()));
+    text += QStringLiteral("Renderer: %1\n").arg(window ? (window->runtimeRendererBackend() == 1 ? QStringLiteral("Vulkan") : QStringLiteral("OpenGL")) : QStringLiteral("-"));
+    text += QStringLiteral("Hardware decoder: %1\n").arg(settings->GetHardwareDecoder());
+    text += QStringLiteral("Frame generation: %1, motion detail %2, target %3 FPS, super resolution %4\n")
+        .arg(settings->GetFrameGenEnabled() ? QStringLiteral("on") : QStringLiteral("off"))
+        .arg(settings->GetFrameGenFlowDivisor())
+        .arg(settings->GetFrameGenTargetFps())
+        .arg(settings->GetSuperResolution());
+    if (framegen && framegen->enabled()) {
+        text += QStringLiteral("Frame generation live: output %1 FPS from %2 FPS, %3 ms per frame, 1%% low %4 FPS, picture delay %5 ms\n")
+            .arg(framegen->outputFps(), 0, 'f', 1).arg(framegen->sourceFps(), 0, 'f', 1)
+            .arg(framegen->generateMs(), 0, 'f', 2).arg(framegen->lowOneFps(), 0, 'f', 1)
+            .arg(framegen->outputLatencyMs(), 0, 'f', 1);
+    }
+    text += QStringLiteral("\n--- latest session log ---\n");
+
+    // The newest session log, and only its tail: a whole log can be many megabytes.
+    const QString log_dir = GetLogBaseDir();
+    if (!log_dir.isEmpty()) {
+        QDir logs(log_dir);
+        logs.setNameFilters({QStringLiteral("chiaki_session_*.log")});
+        logs.setSorting(QDir::Time | QDir::Reversed);
+        const QStringList files = logs.entryList(QDir::Files, QDir::Time);
+        if (!files.isEmpty()) {
+            QFile log(logs.filePath(files.first()));
+            if (log.open(QIODevice::ReadOnly)) {
+                const qint64 keep = 512 * 1024;
+                if (log.size() > keep)
+                    log.seek(log.size() - keep);
+                text += QString::fromUtf8(log.readAll());
+            }
+        }
+    }
+
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return QString();
+    out.write(text.toUtf8());
+    out.close();
+    qCInfo(chiakiGui) << "Diagnostics written to" << path;
+    return path;
+}
+
+QStringList QmlBackend::frameGenModels() const
+{
+    return availableFrameGenModels();
+}
+
+void QmlBackend::stopAutoConnect()
+{    auto_connect_mac = {};
     if(!wakeup_nickname.isEmpty())
     {
         wakeup_start_timer->stop();

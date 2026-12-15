@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -15,6 +16,11 @@ Item {
     property bool communityOffered: false
     readonly property bool preferSeparateStreamSettingsWindows: Chiaki.window.runtimeRendererBackend === 1 && Chiaki.session
     property bool useSeparateStreamSettingsWindows: false
+    // custom titlebar (frameless window): shown whenever no stream is running
+    readonly property bool isMacOS: Qt.platform.os === "osx" || Qt.platform.os === "macos"
+    readonly property bool showTitleBar: !Chiaki.session && !Chiaki.window.windowFullscreen
+    // matches the native macOS titlebar height, so content is not pushed down twice
+    readonly property int titleBarHeight: 28
 
     // A few settings (renderer backend, frame delivery, vertical sync on OpenGL) only take
     // effect in a fresh start. Changing one does not restart the application on the spot any
@@ -36,6 +42,7 @@ Item {
         stack.currentItem.hasVisibleStreamOverlay ||
         placeboSettingsRect.visible ||
         displaySettingsRect.visible ||
+        translationSettingsRect.visible ||
         colorMappingSettingsRect.visible ||
         errorToastRect.opacity > 0.0 ||
         infoDialog.visible ||
@@ -45,15 +52,17 @@ Item {
 
     function askRestart() {
         showConfirmDialog(qsTr("Restart needed"),
-            qsTr("The settings you changed take effect after Robz Play restarts.\nRestart now?"),
+            qsTr("The settings you changed take effect after Kadence restarts.\nRestart now?"),
             () => {
                 if (Chiaki.settings.restartApplication())
                     Qt.quit();
             });
     }
 
-    Material.theme: Material.Dark
-    Material.accent: "#E4845E"
+    Material.theme: Theme.dark ? Material.Dark : Material.Light
+    Material.background: Theme.ink
+    Material.foreground: Theme.txt
+    Material.accent: Theme.accent
 
     function controllerButton(name) {
         let type = "deck";
@@ -91,7 +100,7 @@ Item {
         const loader = useSeparateStreamSettingsWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
         if(loader.status == Loader.Ready)
         {
-            if(placeboSettingsRect.opacity || displaySettingsRect.opacity || colorMappingSettingsRect.opacity)
+            if(placeboSettingsRect.opacity || displaySettingsRect.opacity || translationSettingsRect.opacity || colorMappingSettingsRect.opacity)
                 closeDialog();
             displaySettingsRect.opacity = 0.8;
             grabInput(loader);
@@ -105,13 +114,32 @@ Item {
             }
         }
     }
+    function openTranslationSettings() {
+        useSeparateStreamSettingsWindows = preferSeparateStreamSettingsWindows;
+        const loader = useSeparateStreamSettingsWindows ? separateTranslationSettingsLoader : translationSettingsLoader;
+        if(loader.status == Loader.Ready)
+        {
+            if(placeboSettingsRect.opacity || displaySettingsRect.opacity || translationSettingsRect.opacity || colorMappingSettingsRect.opacity)
+                closeDialog();
+            translationSettingsRect.opacity = 0.8;
+            grabInput(loader);
+            if (!loader.item.restoreFocusItem) {
+                let item = loader.item.mainItem.nextItemInFocusChain();
+                if (item)
+                    item.forceActiveFocus(Qt.TabFocusReason);
+            } else {
+                loader.item.restoreFocusItem.forceActiveFocus(Qt.TabFocusReason);
+                loader.item.restoreFocusItem = null;
+            }
+        }
+    }
     function openPlaceboSettings() {
-        if (!displaySettingsRect.opacity && !placeboSettingsRect.opacity && !colorMappingSettingsRect.opacity)
+        if (!displaySettingsRect.opacity && !translationSettingsRect.opacity && !placeboSettingsRect.opacity && !colorMappingSettingsRect.opacity)
             useSeparateStreamSettingsWindows = preferSeparateStreamSettingsWindows;
         const loader = useSeparateStreamSettingsWindows ? separatePlaceboSettingsLoader : placeboSettingsLoader;
         if(loader.status == Loader.Ready)
         {
-            if(placeboSettingsRect.opacity || displaySettingsRect.opacity || colorMappingSettingsRect.opacity)
+            if(placeboSettingsRect.opacity || displaySettingsRect.opacity || translationSettingsRect.opacity || colorMappingSettingsRect.opacity)
                 closeDialog();
             placeboSettingsRect.opacity = 0.8;
             grabInput(loader);
@@ -130,6 +158,13 @@ Item {
        if(displaySettingsRect.opacity) {
         displaySettingsRect.opacity = 0.0;
         const loader = useSeparateStreamSettingsWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
+        loader.item.restoreFocusItem = Window.window.activeFocusItem;
+        releaseInput();
+        useSeparateStreamSettingsWindows = false;
+       }
+       else if(translationSettingsRect.opacity) {
+        translationSettingsRect.opacity = 0.0;
+        const loader = useSeparateStreamSettingsWindows ? separateTranslationSettingsLoader : translationSettingsLoader;
         loader.item.restoreFocusItem = Window.window.activeFocusItem;
         releaseInput();
         useSeparateStreamSettingsWindows = false;
@@ -156,6 +191,13 @@ Item {
         if(displaySettingsRect.opacity) {
             displaySettingsRect.opacity = 0.0;
             const loader = useSeparateStreamSettingsWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
+            loader.item.restoreFocusItem = Window.window.activeFocusItem;
+            releaseInput();
+            useSeparateStreamSettingsWindows = false;
+        }
+        else if(translationSettingsRect.opacity) {
+            translationSettingsRect.opacity = 0.0;
+            const loader = useSeparateStreamSettingsWindows ? separateTranslationSettingsLoader : translationSettingsLoader;
             loader.item.restoreFocusItem = Window.window.activeFocusItem;
             releaseInput();
             useSeparateStreamSettingsWindows = false;
@@ -210,7 +252,7 @@ Item {
 
     function showRendererFallbackDialog(reason) {
         showInfoDialog(qsTr("Renderer Fallback"),
-                       qsTr("Vulkan renderer is unavailable and Robz Play switched to OpenGL.\n\nReason: %1").arg(reason));
+                       qsTr("Vulkan renderer is unavailable and Kadence switched to OpenGL.\n\nReason: %1").arg(reason));
     }
 
     function showRemindDialog(title, text, remotePlay, callback) {
@@ -285,6 +327,10 @@ Item {
     }
 
     Component.onCompleted: {
+        if (Chiaki.uiTheme === "dark")
+            Theme.dark = true;
+        else if (Chiaki.uiTheme === "light")
+            Theme.dark = false;
         startRendererBackend = Chiaki.settings.rendererBackend;
         startDirectFrameMapping = Chiaki.settings.directFrameMapping;
         startVSync = Chiaki.settings.vSyncEnabled;
@@ -296,6 +342,8 @@ Item {
             stack.replace(stack.get(0), autoConnectViewComponent, {}, StackView.Immediate);
         else if (Chiaki.uiPreview === "stream-loading" || Chiaki.uiPreview === "stream-menu")
             stack.replace(stack.get(0), streamViewComponent, {}, StackView.Immediate);
+        else if (Chiaki.uiPreview.startsWith("home-settings"))
+            Qt.callLater(() => { if (stack.currentItem) stack.currentItem.page = 3; });
         else if (Chiaki.uiPreview.startsWith("settings-"))
             showSettingsDialog(parseInt(Chiaki.uiPreview.split("-")[1]));
         else if (Chiaki.uiPreview === "psn-token")
@@ -317,9 +365,180 @@ Item {
         visible: !Chiaki.session || (!Chiaki.window.hasVideo && !Chiaki.window.keepVideo)
     }
 
+    // ------------------------------------------------------------------ custom titlebar
+    // Frameless window chrome (see QmlMainWindow::init): traffic lights on macOS,
+    // min/max/close on Windows, drag to move, double-click to maximize, resize edges.
+    Rectangle {
+        id: titleBar
+        visible: root.showTitleBar
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: root.titleBarHeight
+        // No surface of its own: the bar is one piece with the window. On the right it
+        // is transparent over the canvas colour; on the left a sidebar-coloured block
+        // continues the sidebar below seamlessly (same width, same colour, no line).
+        color: "transparent"
+        z: 900
+
+        Rectangle {
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+            width: Theme.sidebarWidth
+            color: Theme.sidebar
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.SizeAllCursor
+            onPressed: (mouse) => { if (mouse.button === Qt.LeftButton) Chiaki.window.startWindowMove(); }
+            onDoubleClicked: Chiaki.window.toggleWindowMaximized()
+        }
+
+        // macOS keeps its native traffic lights (transparent native titlebar, see
+        // QmlMainWindow::applyMacTransparentTitlebar); the custom ones draw only off-macOS
+        Row {
+            visible: false
+            anchors { left: parent.left; verticalCenter: parent.verticalCenter; leftMargin: 14 }
+            spacing: 8
+
+            component TrafficLight: Rectangle {
+                property string glyph: ""
+                property color normalColor: "#FFFFFF"
+                property var onTap: null
+                implicitWidth: 12; implicitHeight: 12
+                radius: 6
+                color: normalColor
+                border.width: 1
+                border.color: Qt.darker(normalColor, 1.25)
+                Label {
+                    anchors.centerIn: parent
+                    text: parent.glyph
+                    visible: lightHover.hovered
+                    color: "#8A5A00"
+                    font.pixelSize: 9
+                    font.bold: true
+                }
+                HoverHandler { id: lightHover }
+                TapHandler { onTapped: if (parent.onTap) parent.onTap() }
+            }
+            TrafficLight { glyph: "×"; normalColor: "#FF5F57"; onTap: () => Chiaki.window.closeWindow() }
+            TrafficLight { glyph: "−"; normalColor: "#FEBC2E"; onTap: () => Chiaki.window.minimizeWindow() }
+            TrafficLight { glyph: "+"; normalColor: "#28C840"; onTap: () => Chiaki.window.toggleWindowMaximized() }
+        }
+
+        // App identity in the titlebar, right after the native window controls.
+        // Nudged a touch below centre so it lines up with the traffic lights.
+        Row {
+            anchors { left: parent.left; verticalCenter: parent.verticalCenter; verticalCenterOffset: 2; leftMargin: root.isMacOS ? 86 : 92 }
+            spacing: 8
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: 18; implicitHeight: 18
+                radius: 5
+                color: Theme.accent
+                Label {
+                    anchors.centerIn: parent
+                    text: "K"
+                    color: Theme.accentText
+                    font.family: Theme.display
+                    font.weight: Font.ExtraBold
+                    font.pixelSize: 10
+                }
+            }
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Kadence"
+                color: Theme.txt
+                font.family: Theme.display
+                font.weight: Font.Bold
+                font.pixelSize: 13
+                font.letterSpacing: -0.2
+            }
+        }
+
+        Row {
+            anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: root.isMacOS ? 10 : 0 }
+            spacing: 0
+
+            // Clean Daylight <-> Clean Dark, stays on the right
+            Item {
+                id: themeToggle
+                implicitWidth: 26; implicitHeight: 26
+                anchors.verticalCenter: parent.verticalCenter
+                Image {
+                    id: themeIcon
+                    anchors.centerIn: parent
+                    width: 15; height: 15
+                    source: "qrc:/icons/dock/contrast.svg"
+                    sourceSize: Qt.size(30, 30)
+                    visible: false
+                }
+                MultiEffect {
+                    anchors.fill: themeIcon
+                    source: themeIcon
+                    colorization: 1.0
+                    colorizationColor: themeHover.hovered ? Theme.txt : Theme.dim
+                    visible: themeIcon.status === Image.Ready
+                }
+                HoverHandler { id: themeHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: Theme.dark = !Theme.dark }
+                ToolTip.visible: themeHover.hovered
+                ToolTip.text: Theme.dark ? qsTr("Light mode") : qsTr("Dark mode")
+                ToolTip.delay: 400
+            }
+
+            // Windows min / max / close (top-right, like the native caption buttons)
+            component CaptionButton: AbstractButton {
+                id: caption
+                property bool danger: false
+                visible: !root.isMacOS
+                implicitWidth: 46
+                implicitHeight: root.titleBarHeight
+                focusPolicy: Qt.NoFocus
+                hoverEnabled: true
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                background: Rectangle {
+                    color: caption.danger && caption.hovered ? "#E81123"
+                          : caption.hovered ? Theme.panel2 : "transparent"
+                }
+                contentItem: Label {
+                    text: caption.text
+                    color: caption.danger && caption.hovered ? "#FFFFFF" : Theme.dim
+                    font.family: Theme.body
+                    font.pixelSize: caption.text === "□" ? 11 : 15
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            CaptionButton { text: "−"; onClicked: Chiaki.window.minimizeWindow() }
+            CaptionButton { text: Chiaki.window.windowMaximized ? "❐" : "□"; font.pixelSize: 11; onClicked: Chiaki.window.toggleWindowMaximized() }
+            CaptionButton { text: "×"; danger: true; onClicked: Chiaki.window.closeWindow() }
+        }
+    }
+
+    // resize edges of the frameless window (hidden while maximized/fullscreen/streaming)
+    Item {
+        visible: root.showTitleBar && !Chiaki.window.windowMaximized
+        anchors.fill: parent
+        z: 950
+
+        component ResizeHandle: MouseArea {
+            property int edges: 0
+            cursorShape: Qt.SizeAllCursor
+            onPressed: Chiaki.window.startWindowResize(edges)
+        }
+        ResizeHandle { edges: 1; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: 6; cursorShape: Qt.SizeHorCursor }
+        ResizeHandle { edges: 8; anchors { right: parent.right; top: parent.top; bottom: parent.bottom } width: 6; cursorShape: Qt.SizeHorCursor }
+        ResizeHandle { edges: 2; anchors { top: parent.top; left: parent.left; right: parent.right } height: 6; cursorShape: Qt.SizeVerCursor }
+        ResizeHandle { edges: 4; anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 6; cursorShape: Qt.SizeVerCursor }
+        ResizeHandle { edges: 3; anchors { left: parent.left; top: parent.top } width: 10; height: 10; cursorShape: Qt.SizeFDiagCursor }
+        ResizeHandle { edges: 6; anchors { right: parent.right; top: parent.top } width: 10; height: 10; cursorShape: Qt.SizeBDiagCursor }
+        ResizeHandle { edges: 9; anchors { left: parent.left; bottom: parent.bottom } width: 10; height: 10; cursorShape: Qt.SizeBDiagCursor }
+        ResizeHandle { edges: 12; anchors { right: parent.right; bottom: parent.bottom } width: 10; height: 10; cursorShape: Qt.SizeFDiagCursor }
+    }
+
     StackView {
         id: stack
         anchors.fill: parent
+        anchors.topMargin: root.showTitleBar ? root.titleBarHeight : 0
         hoverEnabled: false
         initialItem: mainViewComponent
         font.pixelSize: 20
@@ -374,6 +593,21 @@ Item {
         }
     }
     Rectangle {
+        id: translationSettingsRect
+        opacity: 0.0
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        height: 430
+        width: 1200
+        visible: opacity && !useSeparateStreamSettingsWindows
+        color: Material.background
+        Loader {
+            anchors.fill: parent
+            id: translationSettingsLoader
+            sourceComponent: translationSettingsDialogComponent
+        }
+    }
+    Rectangle {
         id: colorMappingSettingsRect
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter
@@ -416,6 +650,36 @@ Item {
             anchors.fill: parent
             id: separateDisplaySettingsLoader
             sourceComponent: displaySettingsDialogComponent
+        }
+    }
+
+    Window {
+        id: separateTranslationSettingsWindow
+        visible: useSeparateStreamSettingsWindows && translationSettingsRect.opacity > 0.0
+        transientParent: Chiaki.window
+        flags: Qt.Dialog | Qt.FramelessWindowHint
+        color: Material.background
+        modality: Qt.NonModal
+        x: Math.round(root.mapToGlobal(0, 0).x)
+        y: Math.round(root.mapToGlobal(0, 0).y)
+        width: Math.round(root.width)
+        height: separateTranslationSettingsLoader.item ? Math.min(Math.round(root.height), separateTranslationSettingsLoader.item.gridHeight + 180) : 430
+        onVisibleChanged: if (visible) requestActivate()
+
+        Shortcut {
+            sequence: "Ctrl+O"
+            onActivated: root.closeDialog()
+        }
+
+        Shortcut {
+            sequence: StandardKey.Cancel
+            onActivated: root.closeDialog()
+        }
+
+        Loader {
+            anchors.fill: parent
+            id: separateTranslationSettingsLoader
+            sourceComponent: translationSettingsDialogComponent
         }
     }
 
@@ -659,6 +923,11 @@ Item {
     Component {
         id: displaySettingsDialogComponent
         DisplaySettingsDialog { }
+    }
+
+    Component {
+        id: translationSettingsDialogComponent
+        TranslationSettingsDialog { }
     }
 
     Component {

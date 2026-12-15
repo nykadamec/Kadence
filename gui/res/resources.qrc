@@ -1,6 +1,32 @@
 <RCC>
   <qresource prefix="/icons">
     <file>settings-20px.svg</file>
+    <file>dock/activity.svg</file>
+    <file>dock/contrast.svg</file>
+    <file>dock/columns-2.svg</file>
+    <file>dock/expand.svg</file>
+    <file>dock/focus.svg</file>
+    <file>dock/gauge.svg</file>
+    <file>dock/gem.svg</file>
+    <file>dock/languages.svg</file>
+    <file>dock/layers.svg</file>
+    <file>dock/maximize-2.svg</file>
+    <file>dock/mic.svg</file>
+    <file>dock/monitor-cog.svg</file>
+    <file>dock/monitor.svg</file>
+    <file>dock/move-horizontal.svg</file>
+    <file>dock/phone-off.svg</file>
+    <file>dock/sliders-horizontal.svg</file>
+    <file>dock/star.svg</file>
+    <file>dock/type.svg</file>
+    <file>dock/volume-2.svg</file>
+    <file>dock/wand-sparkles.svg</file>
+    <file>dock/waves.svg</file>
+    <file>dock/wrench.svg</file>
+    <file>dock/zap.svg</file>
+    <file>dock/zoom-in.svg</file>
+    <file>robzplay-appicon.svg</file>
+    <file>robzplay-appicon-light.svg</file>
     <file>discover-off-24px.svg</file>
     <file>robzplay.png</file>
     <file>robzplay-kucuk.png</file>
@@ -30,6 +56,20 @@
   </qresource>
   <qresource prefix="/i18n">
     <file alias="tr.json">i18n/tr.json</file>
+  </qresource>
+  <qresource prefix="/fonts">
+    <file>fonts/Inter-Regular.ttf</file>
+    <file>fonts/Inter-Medium.ttf</file>
+    <file>fonts/Inter-SemiBold.ttf</file>
+    <file>fonts/Inter-Bold.ttf</file>
+    <file>fonts/InterDisplay-SemiBold.ttf</file>
+    <file>fonts/InterDisplay-Bold.ttf</file>
+    <file>fonts/InterDisplay-Black.ttf</file>
+    <file>fonts/IBMPlexMono-Regular.ttf</file>
+    <file>fonts/IBMPlexMono-Medium.ttf</file>
+    <file>fonts/IBMPlexMono-SemiBold.ttf</file>
+    <file>fonts/IBMPlexMono-Bold.ttf</file>
+    <file>fonts/Manrope.ttf</file>
   </qresource>
   <qresource prefix="/shaders">
     <file alias="FSR.glsl">shaders/FSR.glsl</file>

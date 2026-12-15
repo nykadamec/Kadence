@@ -40,6 +40,9 @@ layout (binding = 3) readonly buffer y1_blob { uint y1_data[]; };
 layout (binding = 4) readonly buffer uv1_blob { uint uv1_data[]; };
 layout (binding = 5) writeonly buffer oy_blob { uint oy_data[]; };
 layout (binding = 6) writeonly buffer ouv_blob { uint ouv_data[]; };
+// The previous generated frame (robzfg_synthesize takes it for flicker damping, A5).
+layout (binding = 7) readonly buffer py_blob { uint py_data[]; };
+layout (binding = 8) readonly buffer puv_blob { uint puv_data[]; };
 
 layout (push_constant) uniform parameter
 {
@@ -55,6 +58,7 @@ layout (push_constant) uniform parameter
     float field_t;      // the point in time the motion field was estimated for
     int bicubic;        // 0 fetches luma bilinearly (softer), otherwise with the bicubic kernel
     int wide;           // 0: samples are bytes, 1: 16-bit words (P010)
+    float damp;         // flicker damping (A5): blend towards the previous generated frame
 } p;
 
 // How much better (in 8-bit luma levels per pixel) the "nothing moved" hypothesis has to
@@ -351,6 +355,9 @@ void main()
     uint y0_w1 = 0u;
     uint y1_w0 = 0u;
     uint y1_w1 = 0u;
+    uint py_word = 0u;
+    uint py_w0 = 0u;
+    uint py_w1 = 0u;
     if (p.wide != 0)
     {
         int first = (gy * p.w + x0) / 2;
@@ -358,11 +365,19 @@ void main()
         y0_w1 = y0_data[first + 1];
         y1_w0 = y1_data[first];
         y1_w1 = y1_data[first + 1];
+        // Read the previous frame only when flicker damping is on (see the damping below).
+        if (p.damp > 0.f)
+        {
+            py_w0 = py_data[first];
+            py_w1 = py_data[first + 1];
+        }
     }
     else
     {
         y0_word = y0_data[gy * words_per_row + gx];
         y1_word = y1_data[gy * words_per_row + gx];
+        if (p.damp > 0.f)
+            py_word = py_data[gy * words_per_row + gx];
     }
 
     vec2 c_f0_0 = vec2(0.f);
@@ -401,6 +416,26 @@ void main()
         float still = mix(a0, b0, p.t);
         float sw = static_weight(pos, f0, f1, a0, b0);
         luma[i] = mix(v, still, sw);
+        // Flicker damping (A5): where the two real frames show the same content, generated
+        // frames of a fine pattern (vegetation, thin texture) can alternate between two
+        // values. Pulling the pixel a little towards the previous generated frame takes the
+        // alternation away. Moving content is left alone: there the sources differ, and the
+        // weight drops to zero.
+        if (p.damp > 0.f)
+        {
+            float pv;
+            if (p.wide != 0)
+            {
+                uint wa = (i < 2) ? py_w0 : py_w1;
+                pv = float((wa >> uint((i & 1) * 16)) & 0xFFFFu) * (1.f / 256.f);
+            }
+            else
+            {
+                pv = float((py_word >> uint(i * 8)) & 0xFFu);
+            }
+            float agreement = 1.f - clamp((abs(a0 - b0) - STATIC_LEVEL) / STATIC_LEVEL_RANGE, 0.f, 1.f);
+            luma[i] = mix(luma[i], pv, p.damp * agreement);
+        }
         if (i == 0)
         {
             c_f0_0 = f0;
@@ -436,6 +471,9 @@ void main()
         uint uv0_w1 = 0u;
         uint uv1_w0 = 0u;
         uint uv1_w1 = 0u;
+        uint puv_word = 0u;
+        uint puv_w0 = 0u;
+        uint puv_w1 = 0u;
         if (p.wide != 0)
         {
             int first = cy * (p.w / 2) + gx * 2;
@@ -443,11 +481,18 @@ void main()
             uv0_w1 = uv0_data[first + 1];
             uv1_w0 = uv1_data[first];
             uv1_w1 = uv1_data[first + 1];
+            if (p.damp > 0.f)
+            {
+                puv_w0 = puv_data[first];
+                puv_w1 = puv_data[first + 1];
+            }
         }
         else
         {
             uv0_word = uv0_data[cy * words_per_row + gx];
             uv1_word = uv1_data[cy * words_per_row + gx];
+            if (p.damp > 0.f)
+                puv_word = puv_data[cy * words_per_row + gx];
         }
         vec2 chroma[2];
         for (int j = 0; j < 2; j++)
@@ -475,6 +520,23 @@ void main()
             }
             vec2 still = mix(uv0_s, uv1_s, p.t);
             chroma[j] = mix(uv, still, sw);
+            // The same flicker damping as for luma (A5).
+            if (p.damp > 0.f)
+            {
+                vec2 pv;
+                if (p.wide != 0)
+                {
+                    uint w = (j == 0) ? puv_w0 : puv_w1;
+                    pv = vec2(float(w & 0xFFFFu), float(w >> 16u)) * (1.f / 256.f);
+                }
+                else
+                {
+                    uint shift = uint(j * 16);
+                    pv = vec2(float((puv_word >> shift) & 0xFFu), float((puv_word >> (shift + 8u)) & 0xFFu));
+                }
+                float agreement = 1.f - clamp((max(abs(uv0_s.x - uv1_s.x), abs(uv0_s.y - uv1_s.y)) - STATIC_LEVEL) / STATIC_LEVEL_RANGE, 0.f, 1.f);
+                chroma[j] = mix(chroma[j], pv, p.damp * agreement);
+            }
         }
         if (p.wide != 0)
         {

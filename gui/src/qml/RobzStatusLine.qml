@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 
+import org.streetpea.chiaking
+
 // A line of state under a form: busy, wrong or done. Hidden while there is nothing to say.
 RowLayout {
     id: statusLine
@@ -21,14 +23,14 @@ RowLayout {
     Label {
         visible: statusLine.kind === "done"
         text: "✓"
-        color: "#8DB580"
+        color: Theme.good
         font.pixelSize: 20
         font.bold: true
     }
     Label {
         Layout.fillWidth: true
         text: statusLine.text
-        color: statusLine.kind === "error" ? "#D9A65A" : (statusLine.kind === "done" ? "#8DB580" : "#CDBFB4")
+        color: statusLine.kind === "error" ? Theme.warn : (statusLine.kind === "done" ? Theme.good : Theme.dim)
         font.pixelSize: 14
         wrapMode: Text.Wrap
     }

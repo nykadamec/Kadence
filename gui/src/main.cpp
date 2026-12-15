@@ -60,6 +60,7 @@ int main(int argc, char *argv[])
 #include <QStandardPaths>
 #include <QStringList>
 #include <QSurfaceFormat>
+#include <QFontDatabase>
 
 Q_DECLARE_METATYPE(ChiakiLogLevel)
 Q_DECLARE_METATYPE(ChiakiRegistEventType)
@@ -81,7 +82,7 @@ static const QMap<QString, CLICommand> cli_commands = {
 };
 #endif
 
-// ---------------------------------------------------------------- Robz Play start-up log
+// ---------------------------------------------------------------- Kadence start-up log
 //
 // Every launch writes what happens while the application starts - and whatever it reports
 // later outside a stream - to %APPDATA%\RobzPlay\RobzPlay\log\robzplay-acilis.log. The launch
@@ -158,7 +159,7 @@ static LONG WINAPI StartupLogCrashFilter(EXCEPTION_POINTERS *info)
 		GetLocalTime(&now);
 		char line[1024];
 		const int length = snprintf(line, sizeof(line),
-			"%02u:%02u:%02u.%03u ÇÖKTÜ: istisna 0x%08lX, %s+0x%llX içinde. Robz Play burada kapandı.\r\n",
+			"%02u:%02u:%02u.%03u ÇÖKTÜ: istisna 0x%08lX, %s+0x%llX içinde. Kadence burada kapandı.\r\n",
 			now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
 			static_cast<unsigned long>(record->ExceptionCode), module_utf8, offset);
 		if(length > 0)
@@ -196,7 +197,7 @@ static void StartupLogOpen()
 
 	std::wstring exe(32768, L'\0');
 	exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
-	StartupLogLine(QStringLiteral("Robz Play %1 açılıyor (chiaki-ng %2), %3")
+	StartupLogLine(QStringLiteral("Kadence %1 açılıyor (chiaki-ng %2), %3")
 		.arg(QStringLiteral(ROBZPLAY_VERSION), QStringLiteral(CHIAKI_VERSION), QDateTime::currentDateTime().toString(Qt::ISODate)));
 	StartupLogLine(QStringLiteral("Windows: %1, çekirdek %2").arg(QSysInfo::prettyProductName(), QSysInfo::kernelVersion()));
 	StartupLogLine(QStringLiteral("Program: %1").arg(QString::fromStdWString(exe)));
@@ -224,12 +225,12 @@ static void StartupLogOpen() {}
 void StartupLogFinish(int) {}
 #endif
 
-// Robz Play is a fork of chiaki-ng and keeps its own settings. On the very first
+// Kadence is a fork of chiaki-ng and keeps its own settings. On the very first
 // launch, copy chiaki-ng's saved settings (registered consoles, video and
 // controller options, profiles) so an existing chiaki-ng user does not have to
 // pair the console again. chiaki-ng's own settings are never modified.
 //
-// The copy then starts where Robz Play is meant to be used, whatever chiaki-ng was set
+// The copy then starts where Kadence is meant to be used, whatever chiaki-ng was set
 // to: frame generation on with a 60 FPS target, a 60 FPS stream on the home network
 // (the frame generator is built around the 60 FPS stream, in which a 30 FPS game arrives
 // as pairs of equal frames), and the Vulkan renderer. Everything else is taken over as it
@@ -262,13 +263,13 @@ static void ImportChiakiNgSettingsOnce()
 		for(const QString &key : keys)
 			to.setValue(key, from.value(key));
 		// Connecting to a console the moment the application starts is not carried over:
-		// Robz Play opens on its home screen until the user asks for it here
+		// Kadence opens on its home screen until the user asks for it here
 		// (Settings > Consoles > Auto-Connect).
 		to.remove("settings/auto_connect_mac");
 	};
 
 	auto start_with_robzplay_defaults = [](QSettings &to) {
-		// Vulkan is the renderer Robz Play is built and tested on, so a chiaki-ng that was
+		// Vulkan is the renderer Kadence is built and tested on, so a chiaki-ng that was
 		// left on OpenGL does not decide it - and neither does a start-up of chiaki-ng's that
 		// happened to be cut short. Where Vulkan really cannot start, the application still
 		// falls back to OpenGL by itself.
@@ -316,10 +317,10 @@ static void ImportChiakiNgSettingsOnce()
 
 	own.setValue("robzplay/imported_from_chiaki_ng", true);
 	own.sync();
-	fprintf(stderr, "Robz Play: imported existing chiaki-ng settings (%d profile(s))\n", (int)profiles.size());
+	fprintf(stderr, "Kadence: imported existing chiaki-ng settings (%d profile(s))\n", (int)profiles.size());
 }
 
-// The settings Robz Play and Robz Vision are built and tested with: the Vulkan renderer (Robz
+// The settings Kadence and Robz Vision are built and tested with: the Vulkan renderer (Robz
 // Vision cannot capture the OpenGL one), H265, 1080p at 60 FPS with 100 Mbps on the home
 // network and over the internet, and the sound at full volume.
 //
@@ -364,7 +365,7 @@ static void ApplyRobzPlayDefaults2(QSettings &s)
 	s.setValue("settings/show_fps_counter", true);
 }
 
-// Version 3 (2026-11-23): Robz Play opens in English, with Turkish one click away on the flags of
+// Version 3 (2026-11-23): Kadence opens in English, with Turkish one click away on the flags of
 // the menu. An installation from before goes on in the Turkish it has always opened in, unless its
 // user had chosen a language.
 static void ApplyRobzPlayDefaults3(QSettings &s, bool earlier_installation)
@@ -382,8 +383,8 @@ static void ApplyRobzPlayDefaultsOnce()
 	const int done = own.value("robzplay/defaults_version", 0).toInt();
 	if(done >= ROBZPLAY_DEFAULTS_VERSION)
 		return;
-	// A Robz Play that was used before: one that already had a set of the defaults, or one from
-	// before the sets (0.3.0) whose settings were written by Robz Play itself - not settings that
+	// A Kadence that was used before: one that already had a set of the defaults, or one from
+	// before the sets (0.3.0) whose settings were written by Kadence itself - not settings that
 	// are empty, that were reset to factory settings or that were only just taken over from
 	// chiaki-ng.
 	const bool earlier_installation = done >= 1
@@ -419,10 +420,10 @@ static void ApplyRobzPlayDefaultsOnce()
 
 	own.setValue("robzplay/defaults_version", ROBZPLAY_DEFAULTS_VERSION);
 	own.sync();
-	fprintf(stderr, "Robz Play: applied the Robz Play defaults (version %d, %d profile(s))\n", ROBZPLAY_DEFAULTS_VERSION, (int)profiles.size());
+	fprintf(stderr, "Kadence: applied the Kadence defaults (version %d, %d profile(s))\n", ROBZPLAY_DEFAULTS_VERSION, (int)profiles.size());
 }
 
-// Removes a folder of Robz Play's own, and only that: its path must hold ".../<org>/<app>".
+// Removes a folder of Kadence's own, and only that: its path must hold ".../<org>/<app>".
 static void RemoveOwnFolder(const QString &path, const QString &org, const QString &app)
 {
 	const QString clean = QDir::cleanPath(path);
@@ -430,16 +431,16 @@ static void RemoveOwnFolder(const QString &path, const QString &org, const QStri
 		return;
 	QDir dir(clean);
 	if(dir.exists() && !dir.removeRecursively())
-		fprintf(stderr, "Robz Play: could not remove all of %s\n", qPrintable(clean));
+		fprintf(stderr, "Kadence: could not remove all of %s\n", qPrintable(clean));
 }
 
-// "Reset to factory settings" (Settings > Profiles and data). The Robz Play that was running starts
+// "Reset to factory settings" (Settings > Profiles and data). The Kadence that was running starts
 // this one with ROBZPLAY_FACTORY_RESET=<its process id> and quits. This one waits until it is gone,
 // so that nothing is written or held open any more, and then, before it opens a file or reads a
-// setting, removes everything Robz Play keeps: every setting of every profile (registered and
+// setting, removes everything Kadence keeps: every setting of every profile (registered and
 // hidden consoles with their keys, the PSN sign-in, key and controller mappings, the renderer's
 // settings), the logs, the caches and the downloaded updates. It then starts like a first
-// installation, with the Robz Play defaults - except that chiaki-ng's settings are not taken over
+// installation, with the Kadence defaults - except that chiaki-ng's settings are not taken over
 // again, so that the consoles really are gone. chiaki-ng's own settings are never touched.
 static void FactoryResetIfAsked()
 {
@@ -450,7 +451,7 @@ static void FactoryResetIfAsked()
 
 	const QString org = QCoreApplication::organizationName();
 	const QString app = QCoreApplication::applicationName();
-	// never anything but Robz Play's own settings (the real ones or a test store)
+	// never anything but Kadence's own settings (the real ones or a test store)
 	if(!org.startsWith(QStringLiteral("RobzPlay")) || app.isEmpty())
 		return;
 
@@ -465,7 +466,7 @@ static void FactoryResetIfAsked()
 			CloseHandle(previous);
 		}
 	}
-	// HKEY_CURRENT_USER\Software\<org>: Robz Play's settings, one key per profile, and the
+	// HKEY_CURRENT_USER\Software\<org>: Kadence's settings, one key per profile, and the
 	// renderer's (pl_render_params)
 	QSettings root(QStringLiteral("HKEY_CURRENT_USER\\Software\\") + org, QSettings::NativeFormat);
 	const QStringList groups = root.childGroups();
@@ -509,7 +510,7 @@ static void FactoryResetIfAsked()
 	QSettings own(org, app);
 	own.setValue("robzplay/factory_reset", QDateTime::currentDateTime().toString(Qt::ISODate));
 	own.sync();
-	fprintf(stderr, "Robz Play: reset to factory settings\n");
+	fprintf(stderr, "Kadence: reset to factory settings\n");
 }
 
 int RunStream(QGuiApplication &app, const StreamSessionConnectInfo &connect_info);
@@ -532,10 +533,10 @@ int real_main(int argc, char *argv[])
 		QGuiApplication::setOrganizationName(qEnvironmentVariable("ROBZPLAY_SETTINGS_ORG"));
 	QGuiApplication::setApplicationName("RobzPlay");
 	QGuiApplication::setApplicationVersion(ROBZPLAY_VERSION);
-	// before anything is opened or read: the factory reset asked for by the previous Robz Play
+	// before anything is opened or read: the factory reset asked for by the previous Kadence
 	FactoryResetIfAsked();
 	StartupLogOpen();
-	QGuiApplication::setApplicationDisplayName("Robz Play");
+	QGuiApplication::setApplicationDisplayName("Kadence");
 #if defined(Q_OS_MACOS)
 	// Use a plain CAMetalLayer for Vulkan windows. Qt's own layer presents in step with each
 	// live resize, but our swapchain presents from the render thread, so every resize step
@@ -597,7 +598,7 @@ int real_main(int argc, char *argv[])
 		if(!chosen_icd.isEmpty())
 		{
 			qputenv("VK_DRIVER_FILES", chosen_icd.toUtf8());
-			fprintf(stderr, "Robz Play macOS Vulkan ICD: %s (mode: %s)\n",
+			fprintf(stderr, "Kadence macOS Vulkan ICD: %s (mode: %s)\n",
 				chosen_icd.toUtf8().constData(), mac_vk_driver.toUtf8().constData());
 		}
 	}
@@ -667,7 +668,7 @@ int real_main(int argc, char *argv[])
 		return 1;
 	}
 
-    SDL_SetHint(SDL_HINT_APP_NAME, "Robz Play");
+    SDL_SetHint(SDL_HINT_APP_NAME, "Kadence");
 
 	if(SDL_Init(SDL_INIT_AUDIO) < 0)
 	{
@@ -681,11 +682,21 @@ int real_main(int argc, char *argv[])
 #endif
 	QApplication app(argc, argv);
 
+	// Kadence's own typefaces (both OFL): Inter Tight/Display for headings, Inter for body
+	// copy, IBM Plex Mono for figures and small caps labels. Bundled in gui/res/fonts and
+	// loaded from the resource before any QML is created, so every screen gets them.
+	for (const char *font : {
+		     ":/fonts/Inter-Regular.ttf", ":/fonts/Inter-Medium.ttf", ":/fonts/Inter-SemiBold.ttf",
+		     ":/fonts/Inter-Bold.ttf", ":/fonts/InterDisplay-SemiBold.ttf", ":/fonts/InterDisplay-Bold.ttf",
+		     ":/fonts/InterDisplay-Black.ttf", ":/fonts/Manrope.ttf", ":/fonts/IBMPlexMono-Regular.ttf", ":/fonts/IBMPlexMono-Medium.ttf",
+		     ":/fonts/IBMPlexMono-SemiBold.ttf", ":/fonts/IBMPlexMono-Bold.ttf" })
+		QFontDatabase::addApplicationFont(QString::fromLatin1(font));
+
 #ifdef Q_OS_MACOS
-	QGuiApplication::setWindowIcon(QIcon(":/icons/chiaking_macos.svg"));
+	QGuiApplication::setWindowIcon(QIcon(":/icons/robzplay-appicon.svg"));
 #else
 	{
-		// Robz Play: the small sizes (title bar, taskbar) use the simpler drawing of the icon
+		// Kadence: the small sizes (title bar, taskbar) use the simpler drawing of the icon
 		QIcon icon;
 		for (int size : {16, 24, 32, 48})
 			icon.addFile(QString(":/icons/robzplay-%1.png").arg(size), QSize(size, size));
@@ -755,7 +766,7 @@ int real_main(int argc, char *argv[])
 		settings.SetCurrentProfile(parser.value(profile_option));
 	Settings alt_settings(parser.isSet(profile_option) ? "" : settings.GetCurrentProfile());
 	if(!settings.GetCurrentProfile().isEmpty())
-		QGuiApplication::setApplicationDisplayName(QString("Robz Play:%1").arg(settings.GetCurrentProfile()));
+		QGuiApplication::setApplicationDisplayName(QString("Kadence:%1").arg(settings.GetCurrentProfile()));
 	bool use_alt_settings = false;
 	if(!parser.isSet(profile_option))
 		use_alt_settings = true;

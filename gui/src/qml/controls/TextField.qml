@@ -2,11 +2,29 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
+import org.streetpea.chiaking
+
 TextField {
+    id: control
     property bool firstInFocusChain: false
     property bool lastInFocusChain: false
     property bool sendOutput: false
     readOnly: true
+    implicitHeight: 38
+    font.family: Theme.body
+    font.pixelSize: 14
+
+    // a filled, rounded field in the redesign palette; the accent border shows while editing
+    // (the field is focused), so keyboard and controller users can see where they are
+    background: Rectangle {
+        implicitWidth: 200
+        implicitHeight: 38
+        radius: Theme.radiusField
+        color: Theme.ink2
+        border.width: control.activeFocus ? 2 : 1
+        border.color: control.activeFocus ? Theme.accent : Theme.line
+        opacity: control.enabled ? 1.0 : 0.5
+    }
 
     onActiveFocusChanged: {
         if (!activeFocus)

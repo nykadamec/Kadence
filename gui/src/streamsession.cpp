@@ -388,6 +388,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	rumble_haptics_on(false)
 {
 	mic_buf.buf = nullptr;
+	settings = connect_info.settings;
 	connected = false;
 	muted = true;
 	mic_connected = false;
@@ -1438,9 +1439,21 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 
 	SDL_PauseAudioDevice(audio_out, 0);
 	StartAudioOutDrainThread();
+	audio_out_rate = obtained.freq > 0 ? (int)obtained.freq : 48000;
 
 	CHIAKI_LOGI(log.GetChiakiLog(), "Audio Device '%s' opened with %u channels @ %d Hz, buffer size %u",
 				qPrintable(audio_out_device_name), obtained.channels, obtained.freq, obtained.size);
+
+	const size_t latency_sample_size = sizeof(int16_t) * (obtained.channels ? obtained.channels : 1);
+	const size_t latency_bytes_per_sec = (size_t)(obtained.freq ? obtained.freq : 48000) * latency_sample_size;
+	if(latency_bytes_per_sec > 0)
+	{
+		const double device_ms = (double)obtained.size * 1000.0 / (double)latency_bytes_per_sec;
+		const double queued_ms = (double)audio_buffer_size * 2.0 * 1000.0 / (double)latency_bytes_per_sec;
+		CHIAKI_LOGI(log.GetChiakiLog(),
+			"Audio output latency: %.0f ms device buffer + %.0f ms queued = ~%.0f ms",
+			device_ms, queued_ms, device_ms + queued_ms);
+	}
 }
 
 void StreamSession::InitMic(unsigned int channels, unsigned int rate)
@@ -1966,7 +1979,10 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 
 	// qDebug() << "Audio queue" << (SDL_GetQueuedAudioSize(audio_out) / audio_out_sample_size / samples_count) * 10 << "ms";
 	// If the SDL queue runs away, drop the stale backlog and resume from the latest frame.
-	if(SDL_GetQueuedAudioSize(audio_out) > 3 * audio_buffer_size)
+	const size_t bytes_per_ms = (size_t)audio_out_rate * (size_t)audio_out_sample_size / 1000;
+	const size_t picture_delay_bytes = (size_t)audio_sync_delay_ms.loadRelaxed() * bytes_per_ms;
+	const size_t sync_extra = picture_delay_bytes > audio_buffer_size ? picture_delay_bytes - audio_buffer_size : 0;
+	if(SDL_GetQueuedAudioSize(audio_out) > 3 * audio_buffer_size + sync_extra)
 	{
 		CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
 		SDL_ClearQueuedAudio(audio_out);
@@ -2058,11 +2074,18 @@ void StreamSession::QueueAudioOutData(const QByteArray &audio_data)
 
 void StreamSession::DrainAudioOutRingBuffer()
 {
-	const size_t target_queue_size = audio_buffer_size * 2;
+	// The sound is held back by as much as frame generation holds the picture back, so the
+	// two stay together. The queue already carries two audio buffers (that is the minimum the
+	// output needs); when the picture delay is larger, the queue grows by the difference.
+	const size_t bytes_per_ms = (size_t)audio_out_rate * (size_t)audio_out_sample_size / 1000;
+	const size_t picture_delay_bytes = (size_t)audio_sync_delay_ms.loadRelaxed() * bytes_per_ms;
+	const size_t sync_extra = picture_delay_bytes > audio_buffer_size ? picture_delay_bytes - audio_buffer_size : 0;
+	const size_t target_queue_size = audio_buffer_size * 2 + sync_extra;
+	const size_t overflow_size = audio_buffer_size * 3 + sync_extra;
 
 	while(audio_out)
 	{
-		if(SDL_GetQueuedAudioSize(audio_out) > 3 * audio_buffer_size)
+		if(SDL_GetQueuedAudioSize(audio_out) > overflow_size)
 		{
 			CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
 			SDL_ClearQueuedAudio(audio_out);
@@ -2816,6 +2839,27 @@ void StreamSession::TriggerFfmpegFrameAvailable()
 	{
 		measured_bitrate = session.stream_connection.measured_bitrate;
 		emit MeasuredBitrateChanged();
+	}
+	// Low bitrate notice: the console sending far less than what was asked for is the most
+	// common cause of a soft picture, and it is invisible in the stream's own settings.
+	if(settings && settings->GetLowBitrateWarning() && measured_bitrate > 0)
+	{
+		const double target_mbps = (double)session.connect_info.video_profile.bitrate / 1000.0;
+		const bool low = target_mbps > 0.5 && measured_bitrate < target_mbps * 0.55;
+		if(low && (!bitrate_warning_clock.isValid() || bitrate_warning_clock.elapsed() > 30000))
+		{
+			bitrate_warning_clock.start();
+			bitrate_warning = tr("The console is sending %1 Mbps instead of %2 Mbps")
+				.arg(measured_bitrate, 0, 'f', 1).arg(target_mbps, 0, 'f', 0);
+			emit BitrateWarningChanged();
+			CHIAKI_LOGW(log.GetChiakiLog(), "Low bitrate: measured %.1f Mbps against %.0f Mbps set",
+				measured_bitrate, target_mbps);
+		}
+		else if(!low && !bitrate_warning.isEmpty() && measured_bitrate > target_mbps * 0.75)
+		{
+			bitrate_warning.clear();
+			emit BitrateWarningChanged();
+		}
 	}
 }
 

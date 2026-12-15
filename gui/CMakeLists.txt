@@ -67,7 +67,7 @@ set(SOURCE_FILES
 set(RESOURCE_FILES "")
 
 if(APPLE)
-	list(APPEND RESOURCE_FILES "chiaking.icns")
+	list(APPEND RESOURCE_FILES "robzplay.icns")
 elseif(WIN32)
 	configure_file(
 		${CMAKE_CURRENT_SOURCE_DIR}/chiaking.rc.in
@@ -182,16 +182,27 @@ set_target_properties(chiaki PROPERTIES
 		OUTPUT_NAME "RobzPlay"
 		MACOSX_BUNDLE TRUE
 		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/MacOSXBundleInfo.plist.in"
-		MACOSX_BUNDLE_BUNDLE_NAME "Robz Play"
+		MACOSX_BUNDLE_BUNDLE_NAME "Kadence"
 		MACOSX_BUNDLE_BUNDLE_VERSION ${ROBZPLAY_VERSION}
-		MACOSX_BUNDLE_COPYRIGHT "Robz Play / chiaki-ng (AGPLv3)"
+		MACOSX_BUNDLE_COPYRIGHT "Kadence / chiaki-ng (AGPLv3)"
 		MACOSX_BUNDLE_GUI_IDENTIFIER "org.robzplay.RobzPlay"
-		MACOSX_BUNDLE_ICON_FILE chiaking.icns
+		MACOSX_BUNDLE_ICON_FILE robzplay.icns
 		RESOURCE "${RESOURCE_FILES}")
 
 install(TARGETS chiaki
 		RUNTIME DESTINATION bin
 		BUNDLE DESTINATION bin)
+
+# Robz Play: every frame generation model travels with the app, so choosing another one in
+# the settings needs no separate install. Any folder under robzfg/models with a
+# flownet.param is offered by the settings (see QmlBackend::frameGenModels).
+if(APPLE)
+	add_custom_command(TARGET chiaki POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_directory
+			"${CMAKE_CURRENT_SOURCE_DIR}/../robzfg/models"
+			"$<TARGET_BUNDLE_CONTENT_DIR:chiaki>/MacOS/models"
+		COMMENT "Copying frame generation models into the app")
+endif()
 install(FILES chiaking.desktop DESTINATION share/applications)
 install(FILES chiaking.png DESTINATION share/icons/hicolor/512x512/apps)
 install(FILES io.github.streetpea.Chiaki4deck.appdata.xml DESTINATION share/metainfo)
@@ -206,4 +217,19 @@ target_include_directories(robzplay-framegen-sim PRIVATE include)
 target_link_libraries(robzplay-framegen-sim chiaki-lib robzfg Qt::Core Qt::Gui FFMPEG::avcodec FFMPEG::avutil FFMPEG::avformat)
 if(WIN32)
 	target_link_libraries(robzplay-framegen-sim winmm)
+endif()
+
+# Robz Play: renders synthetic frames through the Metal video renderer and checks the
+# colours it produces, so the colour pipeline can be verified without a stream.
+# Not built by default: cmake --build build --target robzplay-metal-sim
+if(APPLE)
+	add_executable(robzplay-metal-sim EXCLUDE_FROM_ALL
+		tools/metal_video_sim.mm
+		src/metal/metal_video_renderer.h
+		src/metal/metal_video_renderer.mm)
+	target_include_directories(robzplay-metal-sim PRIVATE include src)
+	target_link_libraries(robzplay-metal-sim Qt::Core Qt::Gui
+		"-framework Metal" "-framework CoreVideo" "-framework Foundation")
+	set_source_files_properties(tools/metal_video_sim.mm src/metal/metal_video_renderer.mm
+		PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 endif()

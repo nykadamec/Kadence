@@ -34,7 +34,7 @@ Dialog {
         if(newDialogOpen)
             return;
         restoreFocus();
-        // Robz Play: no question about Remote Play via PSN follows (Settings > Remote play)
+        // Kadence: no question about Remote Play via PSN follows (Settings > Remote play)
     }
 
     function restoreFocus() {

@@ -159,6 +159,8 @@ class StreamSession : public QObject
 	Q_PROPERTY(bool muted READ GetMuted WRITE SetMuted NOTIFY MutedChanged)
 	Q_PROPERTY(bool cantDisplay READ GetCantDisplay NOTIFY CantDisplayChanged)
 	Q_PROPERTY(int framesLost READ GetFramesLost NOTIFY FramesLostChanged)
+	// Set when the console sends far less than the bitrate chosen in the stream settings.
+	Q_PROPERTY(QString bitrateWarning READ GetBitrateWarning NOTIFY BitrateWarningChanged)
 
 	private:
 		SessionLog log;
@@ -178,7 +180,14 @@ class StreamSession : public QObject
 		int input_block;
 		QString host;
 		int audio_volume;
+		Settings *settings = nullptr;
 		double measured_bitrate = 0;
+		// The picture delay frame generation adds, in milliseconds (see SetAudioSyncDelay).
+		QAtomicInteger<int> audio_sync_delay_ms{0};
+		int audio_out_rate = 48000;
+		// The low bitrate notice (see TriggerFfmpegFrameAvailable): when it was last shown.
+		QString bitrate_warning;
+		QElapsedTimer bitrate_warning_clock;
 		double average_packet_loss = 0;
 		int32_t frames_lost = 0;
 		int32_t pending_frames_lost = 0;
@@ -352,6 +361,10 @@ class StreamSession : public QObject
 		double GetAveragePacketLoss()	{ return average_packet_loss; }
 		quint64 DecoderFlushGeneration() const { return decoder_flush_generation.loadRelaxed(); }
 		int GetFramesLost()		{ return frames_lost; }
+		// Keeps the sound with the picture while frame generation adds delay (see
+		// DrainAudioOutRingBuffer).
+		void SetAudioSyncDelay(int ms) { audio_sync_delay_ms.storeRelaxed(qBound(0, ms, 400)); }
+		QString GetBitrateWarning()	{ return bitrate_warning; }
 		bool GetMuted()	{ return muted; }
 		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }
@@ -396,6 +409,7 @@ class StreamSession : public QObject
 		void MeasuredBitrateChanged();
 		void AveragePacketLossChanged();
 		void FramesLostChanged();
+		void BitrateWarningChanged();
 		void MutedChanged();
 		void CantDisplayChanged(bool cant_display);
 		void FecFailure();

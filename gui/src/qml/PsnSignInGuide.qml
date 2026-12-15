@@ -17,7 +17,7 @@ ColumnLayout {
     // how the page is doing with the address: "" (nothing yet), "working", "error" or "done"
     property string statusKind: ""
     property string statusText: ""
-    // take the address from the clipboard when Robz Play comes back to the front
+    // take the address from the clipboard when Kadence comes back to the front
     property bool listening: true
     // the console setup also takes an account ID pasted here (from chiaki-ng, for example)
     property bool acceptAccountId: false
@@ -146,8 +146,8 @@ ColumnLayout {
             Layout.maximumWidth: 520
             implicitHeight: 34
             radius: 17
-            color: "#0F0C0B"
-            border.color: "#3B302B"
+            color: Theme.ink2
+            border.color: Theme.line
             clip: true
             Rectangle {
                 x: 12
@@ -155,7 +155,7 @@ ColumnLayout {
                 width: Math.min(addressSample.implicitWidth + 8, parent.width - 24)
                 height: 22
                 radius: 4
-                color: "#5A3A2C"
+                color: Theme.panel2
             }
             Label {
                 id: addressSample
@@ -164,8 +164,8 @@ ColumnLayout {
                 width: parent.width - 32
                 elide: Text.ElideRight
                 text: "remoteplay.dl.playstation.net/remoteplay/redirect?code=…"
-                color: "#FBF4EC"
-                font.family: "Consolas"
+                color: Theme.txt
+                font.family: Theme.mono
                 font.pixelSize: 13
             }
         }
@@ -173,7 +173,7 @@ ColumnLayout {
     RobzGuideStep {
         number: 4
         done: guide.statusKind === "done"
-        title: qsTr("Come back to Robz Play")
+        title: qsTr("Come back to Kadence")
         note: qsTr("The copied address is picked up by itself. If it is not, paste it here:")
         RowLayout {
             Layout.fillWidth: true
