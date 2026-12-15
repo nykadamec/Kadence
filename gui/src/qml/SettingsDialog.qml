@@ -855,6 +855,31 @@ DialogView {
                         }
 
                         C.SettingRow {
+                            title: qsTr("Translation Engine")
+                            note: qsTr("Default: Online (free)")
+                            control: C.ComboBox {
+                                implicitWidth: 280
+                                model: [qsTr("Online (free)"), qsTr("Offline model"), qsTr("LLM API")]
+                                currentIndex: Chiaki.settings.translateEngine === "local" ? 1 : (Chiaki.settings.translateEngine === "llm" ? 2 : 0)
+                                onActivated: index => Chiaki.settings.translateEngine = index === 1 ? "local" : (index === 2 ? "llm" : "google")
+                            }
+                        }
+
+                        C.SettingRow {
+                            title: qsTr("Read Area")
+                            note: qsTr("Only this part of the screen is translated. Draw a custom one with the button in Screen Translation settings during a stream. Default: Full screen")
+                            control: C.ComboBox {
+                                implicitWidth: 280
+                                model: [qsTr("Full screen"), qsTr("Subtitles (bottom)"), qsTr("Top bar"), qsTr("Dialogue (centre)"), qsTr("Custom (drawn)")]
+                                currentIndex: {
+                                    const preset = Chiaki.settings.translateRegionPreset;
+                                    return preset === "bottom" ? 1 : preset === "top" ? 2 : preset === "center" ? 3 : preset === "custom" ? 4 : 0;
+                                }
+                                onActivated: index => Chiaki.settings.translateRegionPreset = ["full", "bottom", "top", "center", "custom"][index]
+                            }
+                        }
+
+                        C.SettingRow {
                             title: qsTr("Picture Sharpening")
                             note: qsTr("Default: High")
                             control: C.ComboBox {

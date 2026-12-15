@@ -11,6 +11,7 @@
 #include <QList>
 #include <QMap>
 #include <QRect>
+#include <QRectF>
 
 enum class ControllerButtonExt
 {
@@ -356,6 +357,83 @@ class Settings : public QObject
 		void SetTranslateSource(const QString &language) { settings.setValue("settings/translate_source", language); }
 		int GetTranslateInterval() const           { return qBound(100, settings.value("settings/translate_interval", 350).toInt(), 2000); }
 		void SetTranslateInterval(int ms)          { settings.setValue("settings/translate_interval", qBound(100, ms, 2000)); }
+		// Which part of the stream picture is read and translated, as a preset name plus a
+		// normalised rectangle (0..1, origin top left). "full" reads everything as before.
+		QString GetTranslateRegionPreset() const
+		{
+			const QString preset = settings.value("settings/translate_region_preset", "full").toString();
+			return (preset == "bottom" || preset == "top" || preset == "center" || preset == "custom") ? preset : QStringLiteral("full");
+		}
+		void SetTranslateRegionPreset(const QString &preset)
+		{
+			settings.setValue("settings/translate_region_preset",
+				(preset == "bottom" || preset == "top" || preset == "center" || preset == "custom") ? preset : QStringLiteral("full"));
+		}
+		// The effective rectangle for the preset; "custom" uses the stored coordinates a
+		// region drawn over the stream saved. Always inside the frame and never degenerate.
+		QRectF GetTranslateRegion() const
+		{
+			const QString preset = GetTranslateRegionPreset();
+			if (preset == "bottom")
+				return QRectF(0.0, 0.62, 1.0, 0.38);
+			if (preset == "top")
+				return QRectF(0.0, 0.0, 1.0, 0.25);
+			if (preset == "center")
+				return QRectF(0.15, 0.55, 0.70, 0.45);
+			if (preset == "custom")
+			{
+				const double x = qBound(0.0, settings.value("settings/translate_region_x", 0.0).toDouble(), 0.95);
+				const double y = qBound(0.0, settings.value("settings/translate_region_y", 0.0).toDouble(), 0.95);
+				const double w = qBound(0.05, settings.value("settings/translate_region_w", 1.0).toDouble(), 1.0 - x);
+				const double h = qBound(0.05, settings.value("settings/translate_region_h", 1.0).toDouble(), 1.0 - y);
+				return QRectF(x, y, w, h);
+			}
+			return QRectF(0.0, 0.0, 1.0, 1.0);
+		}
+		void SetTranslateRegion(const QRectF &rect)
+		{
+			const QRectF bounded = rect.normalized().intersected(QRectF(0.0, 0.0, 1.0, 1.0));
+			if (bounded.width() < 0.02 || bounded.height() < 0.02)
+				return;
+			settings.setValue("settings/translate_region_x", bounded.x());
+			settings.setValue("settings/translate_region_y", bounded.y());
+			settings.setValue("settings/translate_region_w", bounded.width());
+			settings.setValue("settings/translate_region_h", bounded.height());
+			SetTranslateRegionPreset(QStringLiteral("custom"));
+		}
+		// The translation engine: "google" (default, unchanged behaviour), "local" (downloaded
+		// offline ONNX model) or "llm" (the user's OpenAI-compatible endpoint).
+		QString GetTranslateEngine() const
+		{
+			const QString engine = settings.value("settings/translate_engine", "google").toString();
+			return (engine == "local" || engine == "llm") ? engine : QStringLiteral("google");
+		}
+		void SetTranslateEngine(const QString &engine)
+		{
+			settings.setValue("settings/translate_engine",
+				engine == "local" || engine == "llm" ? engine : QStringLiteral("google"));
+		}
+		// When the chosen engine fails, fall back to Google instead of showing nothing.
+		bool GetTranslateFallback() const { return settings.value("settings/translate_fallback", true).toBool(); }
+		void SetTranslateFallback(bool fallback) { settings.setValue("settings/translate_fallback", fallback); }
+		QString GetTranslateLlmEndpoint() const
+		{
+			const QString url = settings.value("settings/translate_llm_endpoint", "https://api.openai.com/v1/chat/completions").toString();
+			return url.isEmpty() ? QStringLiteral("https://api.openai.com/v1/chat/completions") : url;
+		}
+		void SetTranslateLlmEndpoint(const QString &url) { settings.setValue("settings/translate_llm_endpoint", url); }
+		QString GetTranslateLlmModel() const { return settings.value("settings/translate_llm_model").toString(); }
+		void SetTranslateLlmModel(const QString &model) { settings.setValue("settings/translate_llm_model", model); }
+		// The LLM API key lives in the local settings file only; it never leaves this machine
+		// except as the Authorization header to the endpoint above.
+		QString GetTranslateLlmApiKey() const { return settings.value("settings/translate_llm_api_key").toString(); }
+		void SetTranslateLlmApiKey(const QString &key) { settings.setValue("settings/translate_llm_api_key", key); }
+		// Optional glossary/instructions handed to the LLM engine (names, item terms).
+		QString GetTranslateGlossary() const { return settings.value("settings/translate_glossary").toString(); }
+		void SetTranslateGlossary(const QString &text) { settings.setValue("settings/translate_glossary", text); }
+		// Base URL the offline models are downloaded from; empty disables downloading.
+		QString GetTranslateModelBaseUrl() const { return settings.value("settings/translate_model_base_url").toString(); }
+		void SetTranslateModelBaseUrl(const QString &url) { settings.setValue("settings/translate_model_base_url", url); }
 		// Robz Play update notices: look for a newer release, and a release not to offer again
 		bool GetUpdateCheck() const                 { return settings.value("settings/update_check", true).toBool(); }
 		void SetUpdateCheck(bool enabled)           { settings.setValue("settings/update_check", enabled); }

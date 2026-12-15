@@ -67,6 +67,18 @@ class QmlSettings : public QObject
     Q_PROPERTY(QString translateTarget READ translateTarget WRITE setTranslateTarget NOTIFY translateTargetChanged)
     Q_PROPERTY(QString translateSource READ translateSource WRITE setTranslateSource NOTIFY translateSourceChanged)
     Q_PROPERTY(int translateInterval READ translateInterval WRITE setTranslateInterval NOTIFY translateIntervalChanged)
+    Q_PROPERTY(QString translateRegionPreset READ translateRegionPreset WRITE setTranslateRegionPreset NOTIFY translateRegionPresetChanged)
+    Q_PROPERTY(double translateRegionX READ translateRegionX NOTIFY translateRegionChanged)
+    Q_PROPERTY(double translateRegionY READ translateRegionY NOTIFY translateRegionChanged)
+    Q_PROPERTY(double translateRegionW READ translateRegionW NOTIFY translateRegionChanged)
+    Q_PROPERTY(double translateRegionH READ translateRegionH NOTIFY translateRegionChanged)
+    Q_PROPERTY(QString translateEngine READ translateEngine WRITE setTranslateEngine NOTIFY translateEngineChanged)
+    Q_PROPERTY(bool translateFallback READ translateFallback WRITE setTranslateFallback NOTIFY translateFallbackChanged)
+    Q_PROPERTY(QString translateLlmEndpoint READ translateLlmEndpoint WRITE setTranslateLlmEndpoint NOTIFY translateLlmEndpointChanged)
+    Q_PROPERTY(QString translateLlmModel READ translateLlmModel WRITE setTranslateLlmModel NOTIFY translateLlmModelChanged)
+    Q_PROPERTY(QString translateLlmApiKey READ translateLlmApiKey WRITE setTranslateLlmApiKey NOTIFY translateLlmApiKeyChanged)
+    Q_PROPERTY(QString translateGlossary READ translateGlossary WRITE setTranslateGlossary NOTIFY translateGlossaryChanged)
+    Q_PROPERTY(QString translateModelBaseUrl READ translateModelBaseUrl WRITE setTranslateModelBaseUrl NOTIFY translateModelBaseUrlChanged)
     Q_PROPERTY(bool streamerMode READ streamerMode WRITE setStreamerMode NOTIFY streamerModeChanged)
     Q_PROPERTY(float hapticOverride READ hapticOverride WRITE setHapticOverride NOTIFY hapticOverrideChanged)
     Q_PROPERTY(int displayTargetContrast READ displayTargetContrast WRITE setDisplayTargetContrast NOTIFY displayTargetContrastChanged)
@@ -284,6 +296,29 @@ public:
     void setTranslateSource(const QString &language);
     int translateInterval() const;
     void setTranslateInterval(int ms);
+    QString translateRegionPreset() const;
+    void setTranslateRegionPreset(const QString &preset);
+    double translateRegionX() const;
+    double translateRegionY() const;
+    double translateRegionW() const;
+    double translateRegionH() const;
+    // Saves a region drawn over the stream (normalised 0..1) as the custom region.
+    Q_INVOKABLE void setTranslateRegion(double x, double y, double w, double h);
+    Q_INVOKABLE void resetTranslateRegion();
+    QString translateEngine() const;
+    void setTranslateEngine(const QString &engine);
+    bool translateFallback() const;
+    void setTranslateFallback(bool fallback);
+    QString translateLlmEndpoint() const;
+    void setTranslateLlmEndpoint(const QString &endpoint);
+    QString translateLlmModel() const;
+    void setTranslateLlmModel(const QString &model);
+    QString translateLlmApiKey() const;
+    void setTranslateLlmApiKey(const QString &key);
+    QString translateGlossary() const;
+    void setTranslateGlossary(const QString &text);
+    QString translateModelBaseUrl() const;
+    void setTranslateModelBaseUrl(const QString &url);
 
     bool streamerMode() const;
     void setStreamerMode(bool enabled);
@@ -800,6 +835,15 @@ signals:
     void translateTargetChanged();
     void translateSourceChanged();
     void translateIntervalChanged();
+    void translateRegionPresetChanged();
+    void translateRegionChanged();
+    void translateEngineChanged();
+    void translateFallbackChanged();
+    void translateLlmEndpointChanged();
+    void translateLlmModelChanged();
+    void translateLlmApiKeyChanged();
+    void translateGlossaryChanged();
+    void translateModelBaseUrlChanged();
     void streamerModeChanged();
     void fpsLocalPS4Changed();
     void fpsRemotePS4Changed();

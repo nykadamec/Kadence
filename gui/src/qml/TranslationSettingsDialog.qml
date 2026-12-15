@@ -131,6 +131,283 @@ DialogView {
             }
 
             Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Translation Engine:")
+            }
+
+            C.ComboBox {
+                Layout.preferredWidth: 400
+                model: [qsTr("Online (free)"), qsTr("Offline model"), qsTr("LLM API")]
+                currentIndex: Chiaki.settings.translateEngine === "local" ? 1 : (Chiaki.settings.translateEngine === "llm" ? 2 : 0)
+                onActivated: index => Chiaki.settings.translateEngine = index === 1 ? "local" : (index === 2 ? "llm" : "google")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                text: qsTr("(Online (free)) Offline needs a downloaded model; LLM uses your own endpoint and key.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Fall Back Online:")
+                visible: Chiaki.settings.translateEngine !== "google"
+            }
+
+            C.CheckBox {
+                checked: Chiaki.settings.translateFallback
+                visible: Chiaki.settings.translateEngine !== "google"
+                onToggled: Chiaki.settings.translateFallback = !Chiaki.settings.translateFallback
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: Chiaki.settings.translateEngine !== "google"
+                text: qsTr("When the chosen engine fails, use the free online translation instead.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("LLM Endpoint:")
+                visible: Chiaki.settings.translateEngine === "llm"
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: Chiaki.settings.translateEngine === "llm"
+                text: Chiaki.settings.translateLlmEndpoint
+                onEditingFinished: Chiaki.settings.translateLlmEndpoint = text
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: Chiaki.settings.translateEngine === "llm"
+                text: qsTr("OpenAI-compatible chat completions URL.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("LLM Model:")
+                visible: Chiaki.settings.translateEngine === "llm"
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: Chiaki.settings.translateEngine === "llm"
+                text: Chiaki.settings.translateLlmModel
+                onEditingFinished: Chiaki.settings.translateLlmModel = text
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: Chiaki.settings.translateEngine === "llm"
+                text: qsTr("Model name sent to the endpoint, e.g. gpt-4o-mini.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("LLM API Key:")
+                visible: Chiaki.settings.translateEngine === "llm"
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: Chiaki.settings.translateEngine === "llm"
+                echoMode: TextInput.Password
+                text: Chiaki.settings.translateLlmApiKey
+                onEditingFinished: Chiaki.settings.translateLlmApiKey = text
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: Chiaki.settings.translateEngine === "llm"
+                text: qsTr("Stored only in this app's settings on this machine.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Glossary:")
+                visible: Chiaki.settings.translateEngine === "llm"
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: Chiaki.settings.translateEngine === "llm"
+                text: Chiaki.settings.translateGlossary
+                onEditingFinished: Chiaki.settings.translateGlossary = text
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: Chiaki.settings.translateEngine === "llm"
+                text: qsTr("Names and terms the LLM should keep consistent.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Model Download URL:")
+                visible: Chiaki.settings.translateEngine === "local"
+            }
+
+            C.TextField {
+                Layout.preferredWidth: 400
+                visible: Chiaki.settings.translateEngine === "local"
+                text: Chiaki.settings.translateModelBaseUrl
+                onEditingFinished: Chiaki.settings.translateModelBaseUrl = text
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: Chiaki.settings.translateEngine === "local"
+                text: qsTr("Base URL holding <pair>/model.onnx, tokenizer.model and config.json.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Offline Model:")
+                visible: Chiaki.settings.translateEngine === "local"
+            }
+
+            Row {
+                spacing: 8
+                visible: Chiaki.settings.translateEngine === "local"
+
+                C.Button {
+                    text: qsTr("Download %1").arg(((Chiaki.settings.translateSource.length > 0 ? Chiaki.settings.translateSource : "en") + "-" + Chiaki.settings.translateTarget))
+                    enabled: !(Chiaki.window.translation && Chiaki.window.translation.downloadingModel)
+                    onClicked: {
+                        if (Chiaki.window.translation)
+                            Chiaki.window.translation.downloadModel((Chiaki.settings.translateSource.length > 0 ? Chiaki.settings.translateSource : "en") + "-" + Chiaki.settings.translateTarget);
+                    }
+                }
+
+                C.Button {
+                    text: qsTr("Cancel")
+                    visible: Chiaki.window.translation && Chiaki.window.translation.downloadingModel
+                    onClicked: {
+                        if (Chiaki.window.translation)
+                            Chiaki.window.translation.cancelModelDownload();
+                    }
+                }
+
+                ProgressBar {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 160
+                    visible: Chiaki.window.translation && Chiaki.window.translation.downloadingModel
+                    value: Chiaki.window.translation && Chiaki.window.translation.modelDownloadProgress >= 0
+                           ? Chiaki.window.translation.modelDownloadProgress / 100 : 0
+                }
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                visible: Chiaki.settings.translateEngine === "local"
+                text: qsTr("Installed: %1").arg(Chiaki.window.translation && Chiaki.window.translation.installedModels.length > 0
+                    ? Chiaki.window.translation.installedModels.join(", ") : qsTr("none"))
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Read Area:")
+            }
+
+            C.ComboBox {
+                Layout.preferredWidth: 400
+                model: [qsTr("Full screen"), qsTr("Subtitles (bottom)"), qsTr("Top bar"), qsTr("Dialogue (centre)"), qsTr("Custom (drawn)")]
+                currentIndex: {
+                    const preset = Chiaki.settings.translateRegionPreset;
+                    return preset === "bottom" ? 1 : preset === "top" ? 2 : preset === "center" ? 3 : preset === "custom" ? 4 : 0;
+                }
+                onActivated: index => Chiaki.settings.translateRegionPreset = ["full", "bottom", "top", "center", "custom"][index]
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                text: qsTr("Only this part of the screen is read and translated.")
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Custom Area:")
+            }
+
+            Row {
+                spacing: 8
+
+                C.Button {
+                    text: qsTr("Draw on Stream")
+                    onClicked: {
+                        dialog.close();
+                        if (Chiaki.window.translation)
+                            Chiaki.window.translation.regionEditing = true;
+                    }
+                }
+
+                C.Button {
+                    text: qsTr("Reset Area")
+                    onClicked: Chiaki.settings.resetTranslateRegion()
+                }
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignLeft
+                color: Theme.dim
+                Layout.fillWidth: true
+                Layout.maximumWidth: 440
+                wrapMode: Text.Wrap
+                font.pixelSize: 14
+                text: qsTr("Now: X %1%, Y %2%, W %3%, H %4%")
+                    .arg(Math.round(Chiaki.settings.translateRegionX * 100))
+                    .arg(Math.round(Chiaki.settings.translateRegionY * 100))
+                    .arg(Math.round(Chiaki.settings.translateRegionW * 100))
+                    .arg(Math.round(Chiaki.settings.translateRegionH * 100))
+            }
+
+            Label {
                 Layout.columnSpan: 3
                 Layout.topMargin: 8
                 Layout.maximumWidth: 760

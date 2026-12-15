@@ -5,6 +5,9 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -12,14 +15,13 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QThreadPool>
+#include <QRegularExpression>
 #include <QTimer>
-#include <QUrlQuery>
+#include <QUrl>
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
-#include <memory>
-#include <vector>
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -129,6 +131,41 @@ void fillBackgrounds(QVector<OcrBox> &boxes, const QImage &image)
 		box.background = dominantColor(image, box.rect);
 }
 
+// Reads only inside the region: cropping before OCR is both faster (less picture to read)
+// and cleaner (no stray boxes from HUD corners the user did not ask about). A small margin
+// around the region keeps a line sitting on its edge from being cut in half. Box
+// coordinates are mapped back to the full frame, so the overlay does not change.
+QVector<OcrBox> recognizeRegion(OcrBackend *backend, const QImage &image, const QStringList &languages,
+	const QRectF &region, QString *error)
+{
+	const QRectF unit(0.0, 0.0, 1.0, 1.0);
+	const QRectF expanded = region.intersected(unit).adjusted(-0.02, -0.02, 0.02, 0.02).intersected(unit);
+	if (expanded == unit)
+	{
+		QVector<OcrBox> boxes = backend->recognize(image, languages, error);
+		fillBackgrounds(boxes, image);
+		return boxes;
+	}
+
+	const QRect pixels = QRectF(expanded.x() * image.width(), expanded.y() * image.height(),
+		expanded.width() * image.width(), expanded.height() * image.height())
+		.toAlignedRect().intersected(image.rect());
+	if (pixels.isEmpty())
+		return {};
+
+	const QImage cropped = image.copy(pixels);
+	QVector<OcrBox> boxes = backend->recognize(cropped, languages, error);
+	// Backgrounds are sampled on the cropped picture while the boxes still use its coords.
+	fillBackgrounds(boxes, cropped);
+	for (OcrBox &box : boxes)
+	{
+		box.rect = QRectF(expanded.x() + box.rect.x() * expanded.width(),
+			expanded.y() + box.rect.y() * expanded.height(),
+			box.rect.width() * expanded.width(), box.rect.height() * expanded.height());
+	}
+	return boxes;
+}
+
 // Drops what is not worth a line on screen: single letters, specks of compression noise,
 // readings the engine itself is not sure about and anything that covers the whole frame.
 bool isWorthTranslating(const OcrBox &box)
@@ -143,13 +180,18 @@ bool isWorthTranslating(const OcrBox &box)
 	return true;
 }
 
-QVector<OcrBox> filterBoxes(const QVector<OcrBox> &raw)
+QVector<OcrBox> filterBoxes(const QVector<OcrBox> &raw, const QRectF &region)
 {
 	QVector<OcrBox> boxes;
 	QSet<QString> seen;
+	const bool whole_frame = region == QRectF(0.0, 0.0, 1.0, 1.0);
 	for (OcrBox box : raw)
 	{
 		box.text = normalizedText(box.text);
+		// The crop already limits the reading; this keeps a box that straddles the border
+		// (its centre outside) out, and guards the test-image path.
+		if (!whole_frame && !region.contains(box.rect.center()))
+			continue;
 		if (!isWorthTranslating(box) || seen.contains(box.text))
 			continue;
 		seen.insert(box.text);
@@ -172,25 +214,26 @@ int luminance(const QColor &color)
 	return (color.red() * 299 + color.green() * 587 + color.blue() * 114) / 1000;
 }
 
-// The free Google endpoint RST also starts with: no key, no account. The answer is a nest
-// of arrays whose first element holds the translated segments.
-QString parseGoogleReply(const QByteArray &data)
+// "x,y,w,h" normalised rectangle from ROBZPLAY_TRANSLATE_REGION; empty rect when unset/bad.
+QRectF regionFromEnv()
 {
-	const QJsonDocument document = QJsonDocument::fromJson(data);
-	if (!document.isArray())
+	const QString value = qEnvironmentVariable("ROBZPLAY_TRANSLATE_REGION");
+	if (value.isEmpty())
 		return {};
-	const QJsonArray root = document.array();
-	if (root.isEmpty())
+	const QStringList parts = value.split(QLatin1Char(','));
+	if (parts.size() != 4)
 		return {};
-
-	QString out;
-	for (const QJsonValue &segment : root.at(0).toArray())
-	{
-		const QJsonArray parts = segment.toArray();
-		if (!parts.isEmpty())
-			out += parts.at(0).toString();
-	}
-	return out.trimmed();
+	bool ok = false;
+	const double x = parts.at(0).toDouble(&ok);
+	const double y = ok ? parts.at(1).toDouble(&ok) : 0.0;
+	const double w = ok ? parts.at(2).toDouble(&ok) : 0.0;
+	const double h = ok ? parts.at(3).toDouble(&ok) : 0.0;
+	if (!ok)
+		return {};
+	const QRectF rect(x, y, w, h);
+	if (rect.width() < 0.02 || rect.height() < 0.02)
+		return {};
+	return rect.normalized().intersected(QRectF(0.0, 0.0, 1.0, 1.0));
 }
 
 } // namespace
@@ -206,13 +249,14 @@ TranslationWorker::~TranslationWorker()
 	stop();
 }
 
-void TranslationWorker::submit(AVFrame *frame)
+void TranslationWorker::submit(AVFrame *frame, const QRectF &region)
 {
 	{
 		QMutexLocker locker(&mutex_);
 		if (pending_)
 			av_frame_free(&pending_);
 		pending_ = frame;
+		pending_region_ = region;
 	}
 	wake_.wakeOne();
 }
@@ -223,11 +267,12 @@ void TranslationWorker::setLanguages(const QStringList &languages)
 	languages_ = languages;
 }
 
-void TranslationWorker::submitImageFile(const QString &path)
+void TranslationWorker::submitImageFile(const QString &path, const QRectF &region)
 {
 	{
 		QMutexLocker locker(&mutex_);
 		pending_image_path_ = path;
+		pending_region_ = region;
 	}
 	wake_.wakeOne();
 }
@@ -271,6 +316,7 @@ void TranslationWorker::run()
 	{
 		AVFrame *frame = nullptr;
 		QString image_path;
+		QRectF region(0.0, 0.0, 1.0, 1.0);
 		{
 			QMutexLocker locker(&mutex_);
 			if (!pending_ && pending_image_path_.isEmpty())
@@ -279,6 +325,7 @@ void TranslationWorker::run()
 			pending_ = nullptr;
 			image_path = pending_image_path_;
 			pending_image_path_.clear();
+			region = pending_region_;
 		}
 
 		if (!image_path.isEmpty())
@@ -287,6 +334,7 @@ void TranslationWorker::run()
 			// disk. This runs here so a big screenshot cannot stall the interface.
 			TranslationResult result;
 			result.test_image = true;
+			result.region = region;
 
 			const QImage source_image(image_path);
 			if (source_image.isNull())
@@ -300,9 +348,8 @@ void TranslationWorker::run()
 				result.frame_height = image.height();
 
 				QString error;
-				result.boxes = backend->recognize(image, languages_, &error);
+				result.boxes = recognizeRegion(backend, image, languages_, region, &error);
 				result.error = error;
-				fillBackgrounds(result.boxes, image);
 			}
 
 			{
@@ -320,6 +367,7 @@ void TranslationWorker::run()
 		TranslationResult result;
 		result.frame_width = frame->width;
 		result.frame_height = frame->height;
+		result.region = region;
 
 		const QImage image = frameToImage(frame, &sws);
 		av_frame_free(&frame);
@@ -329,9 +377,8 @@ void TranslationWorker::run()
 		else
 		{
 			QString error;
-			result.boxes = backend->recognize(image, languages_, &error);
+			result.boxes = recognizeRegion(backend, image, languages_, region, &error);
 			result.error = error;
-			fillBackgrounds(result.boxes, image);
 		}
 
 		{
@@ -370,6 +417,8 @@ GameTranslation::GameTranslation(QObject *parent)
 	connect(worker_, &TranslationWorker::resultReady, this, &GameTranslation::handleResult,
 		Qt::QueuedConnection);
 
+	rebuildBackend();
+
 	const QString test_image = qEnvironmentVariable("ROBZPLAY_TRANSLATE_TEST_IMAGE");
 	if (!test_image.isEmpty())
 	{
@@ -380,6 +429,7 @@ GameTranslation::GameTranslation(QObject *parent)
 
 GameTranslation::~GameTranslation()
 {
+	cancelModelDownload();
 	if (worker_)
 	{
 		worker_->stop();
@@ -388,27 +438,118 @@ GameTranslation::~GameTranslation()
 	}
 }
 
-void GameTranslation::configure(const QString &target, const QString &source, int interval_ms)
+QString GameTranslation::localModelDirForPair() const
+{
+	const QString pair = QStringLiteral("%1-%2").arg(source_.isEmpty() ? QStringLiteral("en") : source_, target_);
+	return translationModelDir(pair);
+}
+
+void GameTranslation::rebuildBackend()
+{
+	if (translation_in_flight_)
+	{
+		// The offline engine may still be running on a pool thread with this object;
+		// detach instead of deleting under it (one-time leak, bounded by user switching).
+		backend_->setParent(nullptr);
+	}
+	else
+	{
+		delete backend_;
+	}
+	backend_ = nullptr;
+
+	TranslationBackend *chosen = createTranslationBackend(engine_, network_, llm_endpoint_, llm_model_,
+		llm_api_key_, localModelDirForPair(), this);
+	QString error;
+	if (chosen->available(&error))
+	{
+		backend_ = chosen;
+		return;
+	}
+	if (fallback_ && engine_ != QStringLiteral("google"))
+	{
+		qCWarning(robzTranslate).noquote() << "translation engine unavailable, using Google instead:" << error;
+		delete chosen;
+		backend_ = createTranslationBackend(QStringLiteral("google"), network_, llm_endpoint_, llm_model_,
+			llm_api_key_, localModelDirForPair(), this);
+		setStatus(QStringLiteral("%1 → %2 (Google Translate)").arg(error, target_));
+		return;
+	}
+	backend_ = chosen;
+	setStatus(error);
+}
+
+QString GameTranslation::cacheKey(const QString &text) const
+{
+	const QString engine_id = backend_ ? backend_->id() : engine_;
+	const QString pair = QStringLiteral("%1-%2").arg(source_, target_);
+	// The local engine additionally varies by model pair, which the pair above already says;
+	// the LLM model name matters when the user switches models under the same endpoint.
+	const QString extra = engine_id == QStringLiteral("llm") ? llm_model_ : QString();
+	return QStringLiteral("%1|%2|%3|%4").arg(engine_id, pair, extra, text);
+}
+
+void GameTranslation::configure(const QString &target, const QString &source, int interval_ms,
+	const QString &engine, bool fallback, const QString &llm_endpoint, const QString &llm_model,
+	const QString &llm_api_key, const QString &glossary, const QRectF &region,
+	const QString &model_base_url)
 {
 	const QString new_target = target.isEmpty() ? QStringLiteral("cs") : target;
-	const bool language_changed = new_target != target_ || source != source_;
+	QString new_engine = engine.isEmpty() ? QStringLiteral("google") : engine;
+	const QString env_engine = qEnvironmentVariable("ROBZPLAY_TRANSLATE_ENGINE");
+	if (!env_engine.isEmpty())
+		new_engine = env_engine;
+
+	const QRectF env_region = regionFromEnv();
+	const QRectF new_region = env_region.isEmpty()
+		? region.normalized().intersected(QRectF(0.0, 0.0, 1.0, 1.0))
+		: env_region;
+
+	const bool translations_changed = new_target != target_ || source != source_ || new_engine != engine_
+		|| llm_endpoint != llm_endpoint_ || llm_model != llm_model_ || llm_api_key != llm_api_key_
+		|| glossary != glossary_;
+	const bool region_changed = new_region != region_;
 
 	target_ = new_target;
 	source_ = source;
+	engine_ = new_engine;
+	fallback_ = fallback;
+	llm_endpoint_ = llm_endpoint;
+	llm_model_ = llm_model;
+	llm_api_key_ = llm_api_key;
+	glossary_ = glossary;
+	model_base_url_ = model_base_url;
+	region_ = new_region.width() < 0.02 || new_region.height() < 0.02
+		? QRectF(0.0, 0.0, 1.0, 1.0)
+		: new_region;
 	if (interval_ms > 0)
 		interval_us_ = static_cast<qint64>(interval_ms) * 1000;
 
-	if (!language_changed)
-		return;
-	qCInfo(robzTranslate).noquote() << QStringLiteral("translation settings: source=%1, target=%2, interval=%3 ms")
-		.arg(source.isEmpty() ? QStringLiteral("auto") : source, target_).arg(interval_ms);
+	if (region_changed)
+	{
+		emit regionChanged();
+		// Boxes from the old region may lie outside the new one; drop them like a language change.
+		last_boxes_.clear();
+		boxes_.clear();
+		emit boxesChanged();
+	}
 
-	// Translations already in the cache were made for the old pair of languages.
+	if (!translations_changed)
+		return;
+	qCInfo(robzTranslate).noquote() << QStringLiteral("translation settings: source=%1, target=%2, engine=%3, interval=%4 ms")
+		.arg(source.isEmpty() ? QStringLiteral("auto") : source, target_, engine_).arg(interval_ms);
+
+	// Translations already in the cache were made for the old pair of languages/engine.
 	cache_.clear();
 	pending_texts_.clear();
 	queued_texts_.clear();
+	translation_in_flight_ = false;
+	in_flight_texts_.clear();
+	last_boxes_.clear();
 	boxes_.clear();
 	emit boxesChanged();
+
+	rebuildBackend();
 
 	const bool was_running = worker_ && worker_->isRunning();
 	if (was_running)
@@ -421,8 +562,8 @@ void GameTranslation::configure(const QString &target, const QString &source, in
 	if (was_running)
 	{
 		startWorker();
-		std::unique_ptr<OcrBackend> backend(createOcrBackend());
-		setStatus(QStringLiteral("%1 → %2").arg(backend->name(), target_));
+		if (backend_)
+			setStatus(QStringLiteral("%1 → %2").arg(backend_->name(), target_));
 	}
 }
 
@@ -431,6 +572,14 @@ bool GameTranslation::available() const
 	std::unique_ptr<OcrBackend> backend(createOcrBackend());
 	QString error;
 	return backend->available(&error);
+}
+
+void GameTranslation::setRegionEditing(bool editing)
+{
+	if (editing == region_editing_)
+		return;
+	region_editing_ = editing;
+	emit regionEditingChanged();
 }
 
 void GameTranslation::setEnabled(bool enabled)
@@ -447,6 +596,8 @@ void GameTranslation::setEnabled(bool enabled)
 		boxes_.clear();
 		pending_texts_.clear();
 		queued_texts_.clear();
+		translation_in_flight_ = false;
+		in_flight_texts_.clear();
 		empty_passes_ = 0;
 		emit boxesChanged();
 		setStatus(QString());
@@ -464,9 +615,9 @@ void GameTranslation::setEnabled(bool enabled)
 
 	enabled_.store(1, std::memory_order_release);
 	startWorker();
-	setStatus(QStringLiteral("%1 → %2").arg(backend->name(), target_));
+	setStatus(QStringLiteral("%1 → %2").arg(backend_->name(), target_));
 	qCInfo(robzTranslate).noquote() << QStringLiteral("translation on: %1 -> %2, a frame every %3 ms")
-		.arg(backend->name(), target_).arg(interval_us_ / 1000);
+		.arg(backend_->name(), target_).arg(interval_us_ / 1000);
 	emit enabledChanged();
 }
 
@@ -494,7 +645,7 @@ void GameTranslation::submitFrame(const AVFrame *frame)
 	AVFrame *clone = av_frame_clone(frame);
 	if (!clone)
 		return;
-	worker_->submit(clone);
+	worker_->submit(clone, region_);
 }
 
 void GameTranslation::handleResult()
@@ -522,7 +673,7 @@ void GameTranslation::handleResult()
 		emit frameSizeChanged();
 	}
 
-	QVector<OcrBox> boxes = filterBoxes(result.boxes);
+	QVector<OcrBox> boxes = filterBoxes(result.boxes, result.region);
 	if (boxes.isEmpty())
 	{
 		// the text left the screen; do not keep the last lines up forever
@@ -550,14 +701,15 @@ void GameTranslation::handleResult()
 
 	for (const OcrBox &box : boxes)
 	{
-		if (cache_.contains(box.text) || queued_texts_.contains(box.text))
+		const QString key = cacheKey(box.text);
+		if (cache_.contains(key) || queued_texts_.contains(key))
 			continue;
-		queued_texts_.insert(box.text);
+		queued_texts_.insert(key);
 		pending_texts_.enqueue(box.text);
 	}
 
 	publishBoxes();
-	requestNext();
+	requestTranslations();
 	if (result.test_image)
 		finishTestIfDone();
 }
@@ -567,7 +719,7 @@ void GameTranslation::publishBoxes()
 	QVariantList list;
 	for (const OcrBox &box : last_boxes_)
 	{
-		const auto it = cache_.constFind(box.text);
+		const auto it = cache_.constFind(cacheKey(box.text));
 		if (it == cache_.constEnd() || it.value().isEmpty())
 			continue;
 
@@ -589,74 +741,83 @@ void GameTranslation::publishBoxes()
 	emit boxesChanged();
 }
 
-void GameTranslation::requestNext()
+void GameTranslation::requestTranslations()
 {
-	if (reply_ || pending_texts_.isEmpty())
+	if (translation_in_flight_ || pending_texts_.isEmpty() || !backend_)
 		return;
 
-	reply_text_ = pending_texts_.dequeue();
+	QStringList texts;
+	QStringList keys;
+	while (!pending_texts_.isEmpty())
+	{
+		const QString text = pending_texts_.dequeue();
+		texts.append(text);
+		keys.append(cacheKey(text));
+	}
+	translation_in_flight_ = true;
+	in_flight_texts_ = texts;
 
-	QUrl url(QStringLiteral("https://translate.googleapis.com/translate_a/single"));
-	QUrlQuery query;
-	query.addQueryItem(QStringLiteral("client"), QStringLiteral("gtx"));
-	query.addQueryItem(QStringLiteral("sl"), source_.isEmpty() ? QStringLiteral("auto") : source_);
-	query.addQueryItem(QStringLiteral("tl"), target_);
-	query.addQueryItem(QStringLiteral("dt"), QStringLiteral("t"));
-	query.addQueryItem(QStringLiteral("q"), reply_text_);
-	url.setQuery(query);
-
-	QNetworkRequest request(url);
-	request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RobzPlay/1.0"));
-	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-
-	reply_ = network_->get(request);
-	QNetworkReply *reply = reply_;
-	QTimer::singleShot(8000, reply, [this, reply]() {
-		if (reply_ == reply)
-			reply->abort();
-	});
-	connect(reply, &QNetworkReply::finished, this, &GameTranslation::finishReply);
+	const QString source = source_;
+	const QString target = target_;
+	const QString glossary = glossary_;
+	auto finish = [this, texts, keys](const TranslationOutcome &outcome) {
+		finishTranslations(outcome, texts, keys);
+	};
+	if (backend_->id() == QStringLiteral("local"))
+	{
+		// Offline inference takes long enough that running it on the interface thread
+		// would show during the stream; the network engines are already asynchronous.
+		TranslationBackend *backend = backend_;
+		QThreadPool::globalInstance()->start([backend, texts, source, target, glossary, finish, this]() {
+			backend->translate(texts, source, target, glossary,
+				[this, finish](const TranslationOutcome &outcome) {
+					QMetaObject::invokeMethod(this, [this, finish, outcome]() { finish(outcome); },
+						Qt::QueuedConnection);
+				});
+		});
+		return;
+	}
+	backend_->translate(texts, source, target, glossary, finish);
 }
 
-void GameTranslation::finishReply()
+void GameTranslation::finishTranslations(const TranslationOutcome &outcome, const QStringList &texts,
+	const QStringList &keys)
 {
-	QNetworkReply *reply = reply_;
-	if (!reply)
-		return;
-	reply_ = nullptr;
-	reply->deleteLater();
+	translation_in_flight_ = false;
+	in_flight_texts_.clear();
+	for (const QString &key : keys)
+		queued_texts_.remove(key);
 
-	const QString text = reply_text_;
-	reply_text_.clear();
-	const int http_status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	const bool any_result = std::any_of(outcome.results.cbegin(), outcome.results.cend(),
+		[](const QString &result) { return !result.isEmpty(); });
 
-	QString translated;
-	if (reply->error() == QNetworkReply::NoError && http_status >= 200 && http_status < 300)
-		translated = parseGoogleReply(reply->readAll());
-
-	queued_texts_.remove(text);
-
-	if (translated.isEmpty())
+	if (outcome.results.isEmpty() || !any_result)
 	{
-		const QString reason = reply->error() != QNetworkReply::NoError
-			? reply->errorString()
-			: (http_status == 429
-				? QStringLiteral("Google Translate is rate limiting")
-				: QStringLiteral("Google Translate returned nothing"));
+		const QString reason = outcome.error.isEmpty()
+			? QStringLiteral("translation returned nothing")
+			: outcome.error;
 		setStatus(reason);
-		backoff_ms_ = http_status == 429 ? 5000 : 1500;
+		backoff_ms_ = outcome.rate_limited ? 5000 : 1500;
 		qCWarning(robzTranslate).noquote() << "translation failed:" << reason;
-		QTimer::singleShot(backoff_ms_, this, &GameTranslation::requestNext);
+		// The next OCR pass re-queues the lines, as before; just pause the burst.
+		QTimer::singleShot(backoff_ms_, this, &GameTranslation::requestTranslations);
+		finishTestIfDone();
 		return;
 	}
 
 	if (cache_.size() >= 600)
 		cache_.clear();
-	cache_.insert(text, translated);
-	qCInfo(robzTranslate).noquote() << QStringLiteral("\"%1\" -> \"%2\"").arg(text, translated);
+	for (int i = 0; i < keys.size() && i < outcome.results.size(); ++i)
+	{
+		if (outcome.results.at(i).isEmpty())
+			continue;
+		cache_.insert(keys.at(i), outcome.results.at(i));
+		qCInfo(robzTranslate).noquote() << QStringLiteral("\"%1\" -> \"%2\"")
+			.arg(texts.at(i), outcome.results.at(i));
+	}
 
 	publishBoxes();
-	requestNext();
+	requestTranslations();
 	finishTestIfDone();
 }
 
@@ -684,17 +845,137 @@ void GameTranslation::translateImage(const QString &path)
 
 	// Loading a 4K screenshot and reading it take long enough that the interface would
 	// freeze; the worker does both and reports back the same way as for a stream frame.
-	worker_->submitImageFile(path);
-	setStatus(QStringLiteral("%1 → %2").arg(backend->name(), target_));
+	worker_->submitImageFile(path, region_);
+	setStatus(QStringLiteral("%1 → %2").arg(backend_->name(), target_));
 }
 
 void GameTranslation::finishTestIfDone()
 {
-	if (!test_exit_ || !test_image_done_ || reply_ || !pending_texts_.isEmpty())
+	if (!test_exit_ || !test_image_done_ || translation_in_flight_ || !pending_texts_.isEmpty())
 		return;
 	test_image_done_ = false;
 	qCInfo(robzTranslate) << "test picture done";
 	QTimer::singleShot(200, QCoreApplication::instance(), &QCoreApplication::quit);
+}
+
+void GameTranslation::downloadModel(const QString &pair)
+{
+	if (download_reply_)
+		return;
+	if (model_base_url_.trimmed().isEmpty())
+	{
+		setStatus(QStringLiteral("Set a translation model download URL first"));
+		return;
+	}
+	if (pair.trimmed().isEmpty())
+	{
+		setStatus(QStringLiteral("Choose a language pair to download"));
+		return;
+	}
+
+	download_pair_ = pair;
+	download_files_ = { QStringLiteral("model.onnx"), QStringLiteral("tokenizer.model"), QStringLiteral("config.json") };
+	model_download_progress_ = 0;
+	emit modelDownloadChanged();
+
+	const QString dir = translationModelRoot() + QLatin1Char('/') + pair;
+	QDir().mkpath(dir);
+	startNextModelFile();
+}
+
+void GameTranslation::startNextModelFile()
+{
+	if (download_files_.isEmpty())
+	{
+		finishModelDownload(QString());
+		return;
+	}
+
+	download_current_file_ = download_files_.takeFirst();
+	const QString url_text = model_base_url_.remove(QRegularExpression(QStringLiteral("/$")))
+		+ QLatin1Char('/') + download_pair_ + QLatin1Char('/') + download_current_file_;
+	QNetworkRequest request{QUrl(url_text)};
+	request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("RobzPlay/1.0"));
+	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+
+	const QString target_path = translationModelRoot() + QLatin1Char('/') + download_pair_
+		+ QLatin1Char('/') + download_current_file_;
+	QNetworkReply *reply = network_->get(request);
+	download_reply_ = reply;
+
+	QFile *file = new QFile(target_path, reply);
+	if (!file->open(QIODevice::WriteOnly))
+	{
+		reply->abort();
+		connect(reply, &QNetworkReply::finished, this, [this, reply, file]() {
+			delete file;
+			if (download_reply_ == reply)
+				finishModelDownload(QStringLiteral("could not write the model file"));
+		});
+		return;
+	}
+	connect(reply, &QNetworkReply::readyRead, reply, [reply, file]() {
+		file->write(reply->readAll());
+	});
+	connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
+		if (total > 0)
+		{
+			const int done_files = 3 - download_files_.size() - 1;
+			model_download_progress_ = qBound(0, done_files * 100 + static_cast<int>(received * 100 / total), 99);
+			emit modelDownloadChanged();
+		}
+	});
+	connect(reply, &QNetworkReply::finished, this, [this, reply, file, target_path]() {
+		if (download_reply_ != reply)
+		{
+			delete file;
+			return;
+		}
+		const bool ok = reply->error() == QNetworkReply::NoError && file->size() > 0;
+		const QString error = reply->errorString();
+		file->close();
+		delete file;
+		reply->deleteLater();
+		download_reply_ = nullptr;
+		if (!ok)
+		{
+			QFile::remove(target_path);
+			finishModelDownload(QStringLiteral("model download failed: %1").arg(error));
+			return;
+		}
+		startNextModelFile();
+	});
+}
+
+void GameTranslation::finishModelDownload(const QString &error)
+{
+	download_pair_.clear();
+	download_current_file_.clear();
+	model_download_progress_ = error.isEmpty() ? 100 : -1;
+	emit modelDownloadChanged();
+	emit installedModelsChanged();
+	if (error.isEmpty())
+	{
+		setStatus(QStringLiteral("Offline translation model installed"));
+		if (engine_ == QStringLiteral("local"))
+		{
+			rebuildBackend();
+			cache_.clear();
+			emit boxesChanged();
+		}
+	}
+	else
+		setStatus(error);
+}
+
+void GameTranslation::cancelModelDownload()
+{
+	if (download_reply_)
+		download_reply_->abort();
+	download_files_.clear();
+	download_pair_.clear();
+	model_download_progress_ = -1;
+	emit modelDownloadChanged();
 }
 
 void GameTranslation::setStatus(const QString &status)

@@ -3,26 +3,31 @@
 //
 // The frames are already in the process, so unlike a screen translator nothing has to be
 // captured from the desktop: the decoder hands every frame to submitFrame(), a worker
-// thread reads the text with the platform OCR and the translated lines are handed to
+// thread reads the text with the platform OCR (only inside the chosen screen region) and
+// a TranslationBackend translates the lines; the results are handed to
 // TranslationOverlay.qml, which draws them where the original text was.
 //
-// Everything is optional and off by default. The regular settings (on/off, languages and
-// how often a frame is read) live in the settings interface; the variables below are only
-// for trying the pipeline without a console.
+// Everything is optional and off by default. The regular settings (on/off, languages,
+// engine, region and how often a frame is read) live in the settings interface; the
+// variables below are only for trying the pipeline without a console.
 //
 //   ROBZPLAY_TRANSLATE_TEST_IMAGE   read this picture instead of the stream and log it
 //   ROBZPLAY_TRANSLATE_TEST_EXIT    quit once that picture has been translated
+//   ROBZPLAY_TRANSLATE_REGION       "x,y,w,h" normalised rectangle (0..1), overrides settings
+//   ROBZPLAY_TRANSLATE_ENGINE       google | local | llm, overrides settings
 
 #ifndef ROBZPLAY_GAMETRANSLATION_H
 #define ROBZPLAY_GAMETRANSLATION_H
 
 #include "ocrbackend.h"
+#include "translationbackend.h"
 
 #include <QHash>
 #include <QImage>
 #include <QMutex>
 #include <QObject>
 #include <QQueue>
+#include <QRectF>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -47,6 +52,8 @@ struct TranslationResult
 	QString error;
 	// true when the pass read a picture handed in by translateImage() rather than a frame
 	bool test_image = false;
+	// The region this pass was asked to read, in full-frame normalised coordinates.
+	QRectF region = QRectF(0.0, 0.0, 1.0, 1.0);
 };
 
 // Reads frames off the main thread: converting a 1080p picture and running OCR on it takes
@@ -62,11 +69,13 @@ public:
 	// Changes the languages Vision is asked to read. Called while the worker is stopped.
 	void setLanguages(const QStringList &languages);
 
-	// Takes ownership of the frame and replaces one that has not been read yet.
-	void submit(AVFrame *frame);
+	// Takes ownership of the frame and replaces one that has not been read yet. The region
+	// is snapshotted with the job, so a settings change cannot shift the coordinates of a
+	// frame that is already on its way.
+	void submit(AVFrame *frame, const QRectF &region);
 	// Reads a picture from disk instead of a frame. Loading and reading happen on the worker,
 	// so trying the pipeline never blocks the interface.
-	void submitImageFile(const QString &path);
+	void submitImageFile(const QString &path, const QRectF &region);
 	void stop();
 	// False when nothing new has been read since the last call.
 	bool takeResult(TranslationResult &result);
@@ -83,6 +92,7 @@ private:
 	QWaitCondition wake_;
 	AVFrame *pending_ = nullptr;
 	QString pending_image_path_;
+	QRectF pending_region_ = QRectF(0.0, 0.0, 1.0, 1.0);
 	TranslationResult result_;
 	bool has_result_ = false;
 	std::atomic<bool> stopping_{ false };
@@ -98,6 +108,14 @@ class GameTranslation : public QObject
 	Q_PROPERTY(QVariantList boxes READ boxes NOTIFY boxesChanged)
 	Q_PROPERTY(int frameWidth READ frameWidth NOTIFY frameSizeChanged)
 	Q_PROPERTY(int frameHeight READ frameHeight NOTIFY frameSizeChanged)
+	Q_PROPERTY(bool regionEditing READ regionEditing WRITE setRegionEditing NOTIFY regionEditingChanged)
+	Q_PROPERTY(double regionX READ regionX NOTIFY regionChanged)
+	Q_PROPERTY(double regionY READ regionY NOTIFY regionChanged)
+	Q_PROPERTY(double regionW READ regionW NOTIFY regionChanged)
+	Q_PROPERTY(double regionH READ regionH NOTIFY regionChanged)
+	Q_PROPERTY(QStringList installedModels READ installedModels NOTIFY installedModelsChanged)
+	Q_PROPERTY(int modelDownloadProgress READ modelDownloadProgress NOTIFY modelDownloadChanged)
+	Q_PROPERTY(bool downloadingModel READ downloadingModel NOTIFY modelDownloadChanged)
 
 public:
 	explicit GameTranslation(QObject *parent = nullptr);
@@ -112,9 +130,23 @@ public:
 	int frameWidth() const { return frame_width_; }
 	int frameHeight() const { return frame_height_; }
 
+	bool regionEditing() const { return region_editing_; }
+	void setRegionEditing(bool editing);
+	double regionX() const { return region_.x(); }
+	double regionY() const { return region_.y(); }
+	double regionW() const { return region_.width(); }
+	double regionH() const { return region_.height(); }
+
+	QStringList installedModels() const { return availableTranslationModels(); }
+	int modelDownloadProgress() const { return model_download_progress_; }
+	bool downloadingModel() const { return download_reply_ != nullptr; }
+
 	// Applies the values from the settings. Safe to call at any time; changing a language
-	// drops the old translations and restarts the reader.
-	void configure(const QString &target, const QString &source, int interval_ms);
+	// or the engine drops the old translations and restarts the reader.
+	void configure(const QString &target, const QString &source, int interval_ms,
+		const QString &engine, bool fallback, const QString &llm_endpoint,
+		const QString &llm_model, const QString &llm_api_key, const QString &glossary,
+		const QRectF &region, const QString &model_base_url);
 
 	// Called from the frame thread for every decoded frame. Cheap when off or throttled.
 	void submitFrame(const AVFrame *frame);
@@ -122,24 +154,47 @@ public:
 	// Runs the whole pipeline on a picture, so it can be tried without a console.
 	Q_INVOKABLE void translateImage(const QString &path);
 
+	// Downloads one offline model pair ("en-cs") file by file into the models folder and
+	// verifies that model.onnx arrived; the settings dialog shows modelDownloadProgress.
+	Q_INVOKABLE void downloadModel(const QString &pair);
+	Q_INVOKABLE void cancelModelDownload();
+
 signals:
 	void enabledChanged();
 	void statusChanged();
 	void boxesChanged();
 	void frameSizeChanged();
+	void regionEditingChanged();
+	void regionChanged();
+	void installedModelsChanged();
+	void modelDownloadChanged();
 
 private:
 	void startWorker();
 	void handleResult();
 	void publishBoxes();
-	void requestNext();
-	void finishReply();
+	void requestTranslations();
+	void finishTranslations(const TranslationOutcome &outcome, const QStringList &texts, const QStringList &keys);
 	void finishTestIfDone();
 	void setStatus(const QString &status);
+	void rebuildBackend();
+	QString cacheKey(const QString &text) const;
+	QString localModelDirForPair() const;
+
+	void startNextModelFile();
+	void finishModelDownload(const QString &error);
 
 	QString target_;
 	QString source_;
 	qint64 interval_us_ = 350000;
+	QString engine_ = QStringLiteral("google");
+	bool fallback_ = true;
+	QString llm_endpoint_;
+	QString llm_model_;
+	QString llm_api_key_;
+	QString glossary_;
+	QString model_base_url_;
+	QRectF region_ = QRectF(0.0, 0.0, 1.0, 1.0);
 
 	QString status_;
 	QVariantList boxes_;
@@ -147,15 +202,27 @@ private:
 	int frame_width_ = 0;
 	int frame_height_ = 0;
 	int empty_passes_ = 0;
+	bool region_editing_ = false;
 
+	// Cache and queue are keyed by cacheKey(text), which carries engine and languages so
+	// switching either never serves a translation made for the other pair.
 	QHash<QString, QString> cache_;
 	QQueue<QString> pending_texts_;
 	QSet<QString> queued_texts_;
 
-	QNetworkAccessManager *network_ = nullptr;
-	QNetworkReply *reply_ = nullptr;
-	QString reply_text_;
+	TranslationBackend *backend_ = nullptr;
+	bool translation_in_flight_ = false;
+	QStringList in_flight_texts_;
 	int backoff_ms_ = 1500;
+
+	QNetworkAccessManager *network_ = nullptr;
+
+	// Offline model download state (one pair, files fetched in order).
+	QNetworkReply *download_reply_ = nullptr;
+	QString download_pair_;
+	QString download_current_file_;
+	int model_download_progress_ = -1;
+	QStringList download_files_;
 
 	TranslationWorker *worker_ = nullptr;
 	std::atomic<int> enabled_{ 0 };

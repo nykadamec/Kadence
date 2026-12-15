@@ -636,7 +636,11 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         if (!this->window || !this->window->translation())
             return;
         this->window->translation()->configure(this->settings->GetTranslateTarget(),
-            this->settings->GetTranslateSource(), this->settings->GetTranslateInterval());
+            this->settings->GetTranslateSource(), this->settings->GetTranslateInterval(),
+            this->settings->GetTranslateEngine(), this->settings->GetTranslateFallback(),
+            this->settings->GetTranslateLlmEndpoint(), this->settings->GetTranslateLlmModel(),
+            this->settings->GetTranslateLlmApiKey(), this->settings->GetTranslateGlossary(),
+            this->settings->GetTranslateRegion(), this->settings->GetTranslateModelBaseUrl());
     };
     auto apply_translation_enabled = [this]() {
         if (this->window && this->window->translation())
@@ -648,6 +652,15 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::translateTargetChanged, this, apply_translation);
     connect(settings_qml, &QmlSettings::translateSourceChanged, this, apply_translation);
     connect(settings_qml, &QmlSettings::translateIntervalChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateRegionPresetChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateRegionChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateEngineChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateFallbackChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateLlmEndpointChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateLlmModelChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateLlmApiKeyChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateGlossaryChanged, this, apply_translation);
+    connect(settings_qml, &QmlSettings::translateModelBaseUrlChanged, this, apply_translation);
     // The translation belongs to one stream: when it ends, so does the translation. The
     // next stream starts with it off until it is switched on by hand again.
     connect(this, &QmlBackend::sessionChanged, this, [this](StreamSession *session) {

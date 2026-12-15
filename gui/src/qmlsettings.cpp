@@ -542,6 +542,130 @@ void QmlSettings::setTranslateInterval(int ms)
     emit translateIntervalChanged();
 }
 
+QString QmlSettings::translateRegionPreset() const
+{
+    return settings->GetTranslateRegionPreset();
+}
+
+void QmlSettings::setTranslateRegionPreset(const QString &preset)
+{
+    if (preset == translateRegionPreset())
+        return;
+    settings->SetTranslateRegionPreset(preset);
+    emit translateRegionPresetChanged();
+    emit translateRegionChanged();
+}
+
+double QmlSettings::translateRegionX() const { return settings->GetTranslateRegion().x(); }
+double QmlSettings::translateRegionY() const { return settings->GetTranslateRegion().y(); }
+double QmlSettings::translateRegionW() const { return settings->GetTranslateRegion().width(); }
+double QmlSettings::translateRegionH() const { return settings->GetTranslateRegion().height(); }
+
+void QmlSettings::setTranslateRegion(double x, double y, double w, double h)
+{
+    settings->SetTranslateRegion(QRectF(x, y, w, h));
+    emit translateRegionPresetChanged();
+    emit translateRegionChanged();
+}
+
+void QmlSettings::resetTranslateRegion()
+{
+    settings->SetTranslateRegionPreset(QStringLiteral("full"));
+    emit translateRegionPresetChanged();
+    emit translateRegionChanged();
+}
+
+QString QmlSettings::translateEngine() const
+{
+    return settings->GetTranslateEngine();
+}
+
+void QmlSettings::setTranslateEngine(const QString &engine)
+{
+    if (engine == translateEngine())
+        return;
+    settings->SetTranslateEngine(engine);
+    emit translateEngineChanged();
+}
+
+bool QmlSettings::translateFallback() const
+{
+    return settings->GetTranslateFallback();
+}
+
+void QmlSettings::setTranslateFallback(bool fallback)
+{
+    if (fallback == translateFallback())
+        return;
+    settings->SetTranslateFallback(fallback);
+    emit translateFallbackChanged();
+}
+
+QString QmlSettings::translateLlmEndpoint() const
+{
+    return settings->GetTranslateLlmEndpoint();
+}
+
+void QmlSettings::setTranslateLlmEndpoint(const QString &endpoint)
+{
+    if (endpoint == translateLlmEndpoint())
+        return;
+    settings->SetTranslateLlmEndpoint(endpoint);
+    emit translateLlmEndpointChanged();
+}
+
+QString QmlSettings::translateLlmModel() const
+{
+    return settings->GetTranslateLlmModel();
+}
+
+void QmlSettings::setTranslateLlmModel(const QString &model)
+{
+    if (model == translateLlmModel())
+        return;
+    settings->SetTranslateLlmModel(model);
+    emit translateLlmModelChanged();
+}
+
+QString QmlSettings::translateLlmApiKey() const
+{
+    return settings->GetTranslateLlmApiKey();
+}
+
+void QmlSettings::setTranslateLlmApiKey(const QString &key)
+{
+    if (key == translateLlmApiKey())
+        return;
+    settings->SetTranslateLlmApiKey(key);
+    emit translateLlmApiKeyChanged();
+}
+
+QString QmlSettings::translateGlossary() const
+{
+    return settings->GetTranslateGlossary();
+}
+
+void QmlSettings::setTranslateGlossary(const QString &text)
+{
+    if (text == translateGlossary())
+        return;
+    settings->SetTranslateGlossary(text);
+    emit translateGlossaryChanged();
+}
+
+QString QmlSettings::translateModelBaseUrl() const
+{
+    return settings->GetTranslateModelBaseUrl();
+}
+
+void QmlSettings::setTranslateModelBaseUrl(const QString &url)
+{
+    if (url == translateModelBaseUrl())
+        return;
+    settings->SetTranslateModelBaseUrl(url);
+    emit translateModelBaseUrlChanged();
+}
+
 bool QmlSettings::streamerMode() const
 {
     return settings->GetStreamerMode();
@@ -2581,6 +2705,15 @@ void QmlSettings::refreshAllKeys()
     emit translateTargetChanged();
     emit translateSourceChanged();
     emit translateIntervalChanged();
+    emit translateRegionPresetChanged();
+    emit translateRegionChanged();
+    emit translateEngineChanged();
+    emit translateFallbackChanged();
+    emit translateLlmEndpointChanged();
+    emit translateLlmModelChanged();
+    emit translateLlmApiKeyChanged();
+    emit translateGlossaryChanged();
+    emit translateModelBaseUrlChanged();
     emit showFpsCounterChanged();
     emit sharpeningChanged();
     emit superResolutionChanged();

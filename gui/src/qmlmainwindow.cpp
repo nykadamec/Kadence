@@ -4998,7 +4998,10 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
     // ever switched on by hand (Alt+T or the switch in Settings); a start is always off.
     game_translation = new GameTranslation(this);
     game_translation->configure(settings->GetTranslateTarget(), settings->GetTranslateSource(),
-        settings->GetTranslateInterval());
+        settings->GetTranslateInterval(), settings->GetTranslateEngine(), settings->GetTranslateFallback(),
+        settings->GetTranslateLlmEndpoint(), settings->GetTranslateLlmModel(),
+        settings->GetTranslateLlmApiKey(), settings->GetTranslateGlossary(),
+        settings->GetTranslateRegion(), settings->GetTranslateModelBaseUrl());
     game_translation->setEnabled(false);
 
     bypass_frame_queue = settings->GetDirectFrameMapping();

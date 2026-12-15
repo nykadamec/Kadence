@@ -59,6 +59,9 @@ set(SOURCE_FILES
 	include/ocrbackend.h
 	include/gametranslation.h
 	src/gametranslation.cpp
+	include/translationbackend.h
+	src/translationbackend.cpp
+	src/translation_local.cpp
 	include/robztranslator.h
 	src/robztranslator.cpp
 	include/updatechecker.h
@@ -119,6 +122,16 @@ target_link_libraries(chiaki PkgConfig::LIBPLACEBO placebo-libav-impl)
 target_link_libraries(chiaki chiaki-lib)
 # Robz Play: the translation converts the decoded frame to RGB before OCR
 target_link_libraries(chiaki FFMPEG::avutil FFMPEG::swscale)
+# Robz Play: offline translation model (ONNX Runtime + SentencePiece), opt-in because
+# those libraries are not part of the regular build; without them the "local" engine
+# reports itself unavailable and the Google fallback is used.
+option(ROBZPLAY_ENABLE_LOCAL_TRANSLATE "Build the offline (ONNX) translation engine" OFF)
+if(ROBZPLAY_ENABLE_LOCAL_TRANSLATE)
+	find_package(onnxruntime REQUIRED)
+	find_package(sentencepiece REQUIRED)
+	target_compile_definitions(chiaki PRIVATE ROBZPLAY_HAVE_LOCAL_TRANSLATE)
+	target_link_libraries(chiaki onnxruntime sentencepiece)
+endif()
 if(NOT ROBZPLAY_ENABLE_FRAMEGEN)
 	message(FATAL_ERROR "Robz Play GUI requires ROBZPLAY_ENABLE_FRAMEGEN=ON")
 endif()

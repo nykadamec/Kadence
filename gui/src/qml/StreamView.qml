@@ -425,6 +425,16 @@ Item {
                  && !sessionLoading && !sessionError
     }
 
+    // Drawing the region the translation reads, over the stream picture.
+    TranslationRegionEditor {
+        id: translationRegionEditor
+        anchors.fill: parent
+        z: 40
+        visible: Chiaki.window.translation
+                 && Chiaki.window.translation.regionEditing
+                 && !sessionLoading && !sessionError
+    }
+
     // A short note when it is switched on, and the reason when it stops working.
     Rectangle {
         id: translationStatus
