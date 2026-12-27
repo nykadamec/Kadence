@@ -41,7 +41,8 @@ Item {
         fpsCounter.visible ||
         menuView.visible ||
         sessionStopDialog.visible ||
-        sessionPinDialog.visible
+        sessionPinDialog.visible ||
+        pipChrome.visible
 
     function grabInput(item) {
         Chiaki.window.grabInput();
@@ -86,7 +87,8 @@ Item {
             sessionStopDialogActive ||
             separateSessionStopWindow.visible ||
             sessionPinDialogActive ||
-            separateSessionPinWindow.visible
+            separateSessionPinWindow.visible ||
+            (Chiaki.window && Chiaki.window.pictureInPicture)
         );
     }
 
@@ -169,6 +171,8 @@ Item {
             if (now - lastToggleTime < 200)
                 return;
             lastToggleTime = now;
+            if (Chiaki.window && Chiaki.window.pictureInPicture)
+                return;
             if (open)
                 close();
             else {
@@ -880,6 +884,88 @@ Item {
         }
     }
 
+    // Compact controls while the stream window is in picture-in-picture. The full dock
+    // stays closed; restore, move, and end stream stay reachable.
+    Item {
+        id: pipChrome
+        anchors.fill: parent
+        visible: Chiaki.window && Chiaki.window.pictureInPicture && !sessionLoading && !sessionError
+        z: 40
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.OpenHandCursor
+            onPressed: Chiaki.window.startWindowMove()
+            onDoubleClicked: Chiaki.window.exitPictureInPicture()
+        }
+
+        Row {
+            anchors {
+                right: parent.right
+                bottom: parent.bottom
+                margins: 8
+            }
+            spacing: 6
+            z: 1
+
+            Rectangle {
+                width: 36
+                height: 36
+                radius: 10
+                color: restorePipMouse.containsMouse ? "#CC2A2A28" : "#B3141412"
+                border.width: 1
+                border.color: "#66FFFFFF"
+                Image {
+                    anchors.centerIn: parent
+                    width: 18
+                    height: 18
+                    source: "qrc:/icons/dock/maximize-2.svg"
+                    sourceSize: Qt.size(48, 48)
+                    fillMode: Image.PreserveAspectFit
+                }
+                MouseArea {
+                    id: restorePipMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: Chiaki.window.exitPictureInPicture()
+                }
+                Accessible.name: qsTr("Exit picture-in-picture")
+            }
+
+            Rectangle {
+                width: 36
+                height: 36
+                radius: 10
+                color: endPipMouse.containsMouse ? Theme.bad : "#B3141412"
+                border.width: 1
+                border.color: "#66FFFFFF"
+                Image {
+                    anchors.centerIn: parent
+                    width: 18
+                    height: 18
+                    source: "qrc:/icons/dock/phone-off.svg"
+                    sourceSize: Qt.size(48, 48)
+                    fillMode: Image.PreserveAspectFit
+                }
+                MouseArea {
+                    id: endPipMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (Chiaki.session)
+                            Chiaki.window.close()
+                        else
+                            root.showMainView()
+                    }
+                }
+                Accessible.name: qsTr("End stream")
+            }
+        }
+    }
+
     StreamMenuWindow {
         id: separateMenuWindow
         transientParent: view.hostWindow
@@ -1285,7 +1371,17 @@ Item {
         function onMenuRequested() {
             if (sessionPinDialog.opened || sessionStopDialog.opened || separateSessionPinWindow.visible || separateSessionStopWindow.visible)
                 return;
+            if (Chiaki.window && Chiaki.window.pictureInPicture)
+                return;
             menuController.toggle();
+            Chiaki.window.requestOverlayUpdate();
+        }
+
+        function onPictureInPictureChanged() {
+            if (Chiaki.window && Chiaki.window.pictureInPicture && menuController.open)
+                menuController.close();
+            view.updateSeparateMenuGeometry();
+            view.updateOverlayInteractionActive();
             Chiaki.window.requestOverlayUpdate();
         }
     }
@@ -1293,8 +1389,11 @@ Item {
         target: Chiaki
 
         function onSessionChanged() {
-            if (!Chiaki.session)
+            if (!Chiaki.session) {
                 menuController.close();
+                if (Chiaki.window && Chiaki.window.pictureInPicture)
+                    Chiaki.window.exitPictureInPicture();
+            }
         }
     }
     Connections {

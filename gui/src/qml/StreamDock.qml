@@ -70,7 +70,7 @@ FocusScope {
         return [volumeButton, micButton, zoomButton, stretchButton,
                 fgButton, targetButton, motionButton, hudButton, dipButton, lock30Button, testButton,
                 autoScaleButton, superResButton, latencyButton,
-                endStreamButton];
+                pipButton, endStreamButton];
     }
 
     function allButtons() {
@@ -651,6 +651,18 @@ FocusScope {
                         if (typeof Chiaki !== "undefined")
                             Chiaki.startLatencyTest();
                     }
+                }
+
+                DockDivider {}
+
+                DockButton {
+                    id: pipButton
+                    Layout.alignment: Qt.AlignVCenter
+                    iconSource: "qrc:/icons/dock/picture-in-picture.svg"
+                    tip: qsTr("Picture-in-picture")
+                    active: Chiaki.window.pictureInPicture
+                    rowIndex: 1
+                    onClicked: Chiaki.window.enterPictureInPicture()
                 }
 
                 DockDivider {}

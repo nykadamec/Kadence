@@ -617,6 +617,8 @@
  "Performance": "Performans",
  "Picture Sharpening:": "Görüntü keskinleştirme:",
  "Picture mode": "Görüntü modu",
+ "Picture-in-picture": "Görüntü içinde görüntü",
+ "Exit picture-in-picture": "Görüntü içinde görüntüden çık",
  "Placebo": "Placebo",
  "Placebo Renderer Settings": "Placebo görüntü işleyici ayarları",
  "Plain Remote Play: the picture exactly as the console sends it. Frame generation is off.": "Düz Remote Play: görüntü, konsolun gönderdiği gibi. Kare üretimi kapalı.",
