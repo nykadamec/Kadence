@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=chiaki-ng
+Name=Kadence
 Comment=PlayStation Remote Play Client
-Exec=chiaki
-Icon=chiaking
+Exec=Kadence
+Icon=kadence
 Categories=Game;Network;RemoteAccess;

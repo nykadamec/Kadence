@@ -56,6 +56,8 @@ CHIAKI_EXPORT const char *chiaki_error_string(ChiakiErrorCode code)
 			return "Uninitialized";
 		case CHIAKI_ERR_FEC_FAILED:
 			return "FEC failed";
+		case CHIAKI_ERR_PERMISSION_DENIED:
+			return "Permission denied (local network access blocked by OS)";
 		default:
 			return "Unknown";
 	}

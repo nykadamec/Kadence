@@ -2803,6 +2803,9 @@ QmlMainWindow::~QmlMainWindow()
     }
     quick_fbo = nullptr;
     quick_tex = {};
+    video_cap_tex = {};
+    video_cap_size = QSize();
+    video_cap_format = nullptr;
     quick_sem = VK_NULL_HANDLE;
     quick_sem_value = 0;
     quick_vk_image = VK_NULL_HANDLE;
@@ -2914,10 +2917,35 @@ void QmlMainWindow::setKeepVideo(bool keep)
     emit keepVideoChanged();
 }
 
+// The pointer belongs to the menus while they are open and to nobody while playing: a visible
+// arrow over the picture gives away that the game is only being streamed. Qt sets the window
+// cursor once, but macOS puts the arrow back on the next mouse move over an unfocused or
+// layer-backed window, so the move events during play put the blank cursor back as well.
+void QmlMainWindow::refreshStreamCursor(bool force)
+{
+    if (!settings)
+        return;
+    const bool overlay_active = overlay_interaction_active.loadAcquire() != 0;
+    const bool hide = session && has_video && !grab_input && !overlay_active && settings->GetHideCursor();
+    const int wanted_state = hide ? 1 : 0;
+    if (stream_cursor_hidden != wanted_state) {
+        stream_cursor_hidden = wanted_state;
+        qCInfo(chiakiGui) << "[cursor]" << (hide ? "hidden during play" : "shown")
+                          << "session=" << (session != nullptr)
+                          << "has_video=" << has_video
+                          << "grab_input=" << grab_input
+                          << "overlay=" << overlay_active
+                          << "hide_cursor_setting=" << settings->GetHideCursor();
+    }
+    const Qt::CursorShape wanted = hide ? Qt::BlankCursor : Qt::ArrowCursor;
+    if (force || cursor().shape() != wanted)
+        setCursor(wanted);
+}
+
 void QmlMainWindow::grabInput()
 {
-    setCursor(Qt::ArrowCursor);
     grab_input++;
+    refreshStreamCursor(true);
     if (session)
         session->BlockInput(grab_input);
 }
@@ -2927,8 +2955,7 @@ void QmlMainWindow::releaseInput()
     if (!grab_input)
         return;
     grab_input--;
-    if (!grab_input && has_video && settings->GetHideCursor())
-        setCursor(Qt::BlankCursor);
+    refreshStreamCursor(true);
     if (session)
         session->BlockInput(grab_input);
 }
@@ -2995,6 +3022,8 @@ void QmlMainWindow::setOverlayInteractionActive(bool active)
         scheduleUpdate(true, UpdateRequestReason::Unknown);
     } else if (previous != 0)
         scheduleUpdate(true, UpdateRequestReason::Unknown);
+    if ((previous != 0) != active)
+        refreshStreamCursor(true);
 }
 
 void QmlMainWindow::setQuickOverlayVisible(bool visible)
@@ -5513,6 +5542,7 @@ renderer_backend_ready:
             schedule_frame_mixer_active.storeRelaxed(configuredFrameMixerEnabledForScheduling() ? 1 : 0);
             if (has_video) {
                 has_video = false;
+                stream_cursor_hidden = 0;
                 setCursor(Qt::ArrowCursor);
                 emit hasVideoChanged();
             }
@@ -6025,8 +6055,18 @@ bool QmlMainWindow::throttleFramePresentation(double interval_s)
     const uint64_t now_us = chiaki_time_now_monotonic_us();
     if (!next_frame_target_us)
         next_frame_target_us = now_us + interval_us;
-    while (next_frame_target_us <= now_us)
-        next_frame_target_us += interval_us;
+#if defined(Q_OS_MACOS)
+    // At 30 fps a small deadline miss should not cost another 33 ms.
+    // Submit immediately, retaining phase for small misses and rebasing after stalls.
+    if (interval_us >= 33000 && interval_us <= 33600) {
+        if (now_us > next_frame_target_us && now_us - next_frame_target_us >= interval_us / 2)
+            next_frame_target_us = now_us;
+    } else
+#endif
+    {
+        while (next_frame_target_us <= now_us)
+            next_frame_target_us += interval_us;
+    }
     const qint64 swap_to_start_gap_estimate_us = this->swap_to_start_gap_estimate_us.loadAcquire();
     const qint64 start_frame_block_estimate_us = this->start_frame_block_estimate_us.loadAcquire();
     const qint64 render_submit_estimate_us = this->render_submit_estimate_us.loadAcquire();
@@ -6165,6 +6205,8 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
         const qint64 pace_end_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         if (pace_end_us >= pace_begin_us)
             logLatencyStats("submit_pacing_wait", pace_end_us - pace_begin_us);
+    } else {
+        throttleFramePresentation(0.0);
     }
 
     const qint64 submit_call_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
@@ -6267,8 +6309,7 @@ void QmlMainWindow::completeStartupVideoVisibility(quint64 generation)
 
     has_video = true;
     startup_first_real_frame_queued_pending_visibility.storeRelease(0);
-    if (!grab_input && settings->GetHideCursor())
-        setCursor(Qt::BlankCursor);
+    refreshStreamCursor(true);
     emit hasVideoChanged();
     startup_video_visible_refresh_pending.storeRelease(1);
     armQuickNeedSync("completeStartupVideoVisibility");
@@ -6493,6 +6534,7 @@ void QmlMainWindow::destroySwapchain()
         QMutexLocker locker(&placebo_swapchain_mutex);
         pl_swapchain_destroy(&placebo_swapchain);
     }
+    destroyVideoCapTexture();
     if (render_backend == RenderBackend::Vulkan)
         vk_funcs.vkDestroySurfaceKHR(placebo_vk_inst->instance, surface, nullptr);
     if (render_backend == RenderBackend::OpenGL && quick_fbo) {
@@ -6511,6 +6553,24 @@ void QmlMainWindow::destroySwapchain()
     swapchain_size = QSize();
 }
 
+void QmlMainWindow::setRenderMaxDimension(int pixels)
+{
+    pixels = qBound(0, pixels, 8192);
+    const int old = render_max_dimension.fetchAndStoreRelease(pixels);
+    if (old == pixels)
+        return;
+    qCInfo(chiakiGui).nospace() << "[render-scale] video limit="
+        << (pixels > 0 ? QString::number(pixels) + "px" : QStringLiteral("full"));
+    // The limit only caps the streamed picture: the swapchain and the Qt Quick overlay
+    // target stay at the full window size, so the app and menus are never scaled or
+    // clipped. render() reads the limit on the next frame; force one redraw so the
+    // change shows immediately instead of waiting for the next streamed frame.
+    QMetaObject::invokeMethod(this, [this]() {
+        if (isVisible())
+            updateSwapchain();
+    }, Qt::QueuedConnection);
+}
+
 void QmlMainWindow::resizeSwapchain()
 {
     Q_ASSERT(QThread::currentThread() == render_thread);
@@ -6520,11 +6580,16 @@ void QmlMainWindow::resizeSwapchain()
     if (!placebo_swapchain)
         return;
 
+    // The swapchain and the Qt Quick overlay target are always the full window size.
+    // Max Render Resolution caps only the streamed picture, which render() draws into a
+    // smaller intermediate texture and upscales to this size; sizing the swapchain (and
+    // with it the UI texture) by the cap clipped the app UI to the top-left of the window.
     const QSize window_size(width() * devicePixelRatio(), height() * devicePixelRatio());
+    const QSize requested_size = window_size;
     const bool swapchain_ready = quick_tex &&
                                  (render_backend != RenderBackend::OpenGL || quick_fbo) &&
                                  (render_backend != RenderBackend::Vulkan || quick_vk_image);
-    if (window_size == swapchain_size && swapchain_ready)
+    if (requested_size == swapchain_size && swapchain_ready)
         return;
 
     // Present work may still be touching the live swapchain, so wait before
@@ -6532,11 +6597,14 @@ void QmlMainWindow::resizeSwapchain()
     if (deferred_swap_thread && deferred_swap_thread->hasPendingWork())
         drainDeferredSwaps();
 
-    QSize new_swapchain_size = window_size;
+    QSize new_swapchain_size = requested_size;
     {
         QMutexLocker locker(&placebo_swapchain_mutex);
         pl_swapchain_resize(placebo_swapchain, &new_swapchain_size.rwidth(), &new_swapchain_size.rheight());
     }
+    qCInfo(chiakiGui).nospace() << "[render-scale] window=" << window_size.width() << "x" << window_size.height()
+        << " requested=" << requested_size.width() << "x" << requested_size.height()
+        << " got=" << new_swapchain_size.width() << "x" << new_swapchain_size.height();
 
     if (quick_frame)
         endFrame();
@@ -6621,6 +6689,67 @@ void QmlMainWindow::resizeSwapchain()
     quick_sem_value = 0;
     swapchain_size = new_swapchain_size;
     quick_window->setRenderTarget(QQuickRenderTarget());
+}
+
+bool QmlMainWindow::ensureVideoCapTexture(const QSize &size)
+{
+    Q_ASSERT(QThread::currentThread() == render_thread);
+    if (size.width() < 2 || size.height() < 2)
+        return false;
+    pl_gpu gpu = placeboGpu();
+    if (!gpu)
+        return false;
+    // The intermediate is sampled back in the upscale pass, so it must use a plain
+    // ordered format (identity sample order). Copying the swapchain's packed
+    // bgr10a2 format here swaps R/B on MoltenVK: the sampler returns RGBA while
+    // libplacebo expects BGR (verified with a roundtrip test on this stack).
+    // Half-float keeps full range/precision for HDR targets; plain 8-bit is the
+    // fallback where float render targets are unavailable.
+    const enum pl_fmt_caps caps = static_cast<enum pl_fmt_caps>(
+        PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_BLITTABLE);
+    pl_fmt format = pl_find_fmt(gpu, PL_FMT_FLOAT, 4, 16, 16, caps);
+    if (!format)
+        format = pl_find_fmt(gpu, PL_FMT_UNORM, 4, 8, 8, caps);
+    if (!format)
+        return false;
+    // video_cap_size/format also memoize a failed creation, so an incompatible format
+    // is not retried (and logged) on every frame.
+    if (video_cap_size == size && video_cap_format == format)
+        return video_cap_tex != nullptr;
+    destroyVideoCapTexture();
+    struct pl_tex_params tex_params = {
+        .w = size.width(),
+        .h = size.height(),
+        .format = format,
+        .sampleable = true,
+        .renderable = true,
+        // libplacebo clears every render target through pl_tex_clear_ex() before
+        // drawing (letterbox bars, background), which requires blit_dst.
+        .blit_dst = true,
+    };
+    video_cap_tex = pl_tex_create(gpu, &tex_params);
+    if (!video_cap_tex) {
+        video_cap_size = size;
+        video_cap_format = format;
+        qCWarning(chiakiGui) << "[render-scale] failed to create capped video render target"
+                             << size.width() << "x" << size.height();
+        return false;
+    }
+    video_cap_size = size;
+    video_cap_format = format;
+    qCInfo(chiakiGui).nospace() << "[render-scale] streamed picture renders at "
+        << size.width() << "x" << size.height() << " via " << (format->name ? format->name : "?")
+        << " (swapchain/UI stay " << swapchain_size.width() << "x" << swapchain_size.height() << ")";
+    return true;
+}
+
+void QmlMainWindow::destroyVideoCapTexture()
+{
+    if (video_cap_tex && placeboGpu())
+        pl_tex_destroy(placeboGpu(), &video_cap_tex);
+    video_cap_tex = {};
+    video_cap_size = QSize();
+    video_cap_format = nullptr;
 }
 
 void QmlMainWindow::updateSwapchain()
@@ -7421,6 +7550,45 @@ void QmlMainWindow::render()
             params.lut = color_lut;
             params.lut_type = PL_LUT_NORMALIZED;
         }
+        // First-class picture adjustments (brightness/contrast/saturation/gamma). These apply on
+        // every preset, unlike the Custom-only placebo color adjustment. While all four sit at
+        // their neutral defaults we leave params.color_adjustment untouched so the Custom preset's
+        // placebo adjustment keeps working; moving any slider here takes over. libplacebo hashes
+        // the value, so live changes recompile the color pass without a renderer reset.
+        const float imgBrightness = settings->GetImageBrightness();
+        const float imgContrast = settings->GetImageContrast();
+        const float imgSaturation = settings->GetImageSaturation();
+        const float imgGamma = settings->GetImageGamma();
+        const bool imgAdjustmentsActive =
+            imgBrightness != 0.0f || imgContrast != 1.0f || imgSaturation != 1.0f || imgGamma != 1.0f;
+        static bool imgAdjustmentsLoggedActive = false;
+        static float imgLoggedBrightness = 0.0f, imgLoggedContrast = 1.0f,
+                     imgLoggedSaturation = 1.0f, imgLoggedGamma = 1.0f;
+        if (imgAdjustmentsActive) {
+            image_color_adjustment.brightness = imgBrightness;
+            image_color_adjustment.contrast = imgContrast;
+            image_color_adjustment.saturation = imgSaturation;
+            image_color_adjustment.gamma = imgGamma;
+            image_color_adjustment.hue = 0.0f;
+            image_color_adjustment.temperature = 0.0f;
+            params.color_adjustment = &image_color_adjustment;
+        }
+        const bool imgAdjustmentsChanged = imgAdjustmentsActive
+            ? (!imgAdjustmentsLoggedActive
+               || imgBrightness != imgLoggedBrightness || imgContrast != imgLoggedContrast
+               || imgSaturation != imgLoggedSaturation || imgGamma != imgLoggedGamma)
+            : imgAdjustmentsLoggedActive;
+        if (imgAdjustmentsChanged) {
+            imgAdjustmentsLoggedActive = imgAdjustmentsActive;
+            imgLoggedBrightness = imgBrightness;
+            imgLoggedContrast = imgContrast;
+            imgLoggedSaturation = imgSaturation;
+            imgLoggedGamma = imgGamma;
+            qCInfo(chiakiGui).nospace() << "[picture] stream adjustments "
+                << (imgAdjustmentsActive ? "active" : "neutral")
+                << ": brightness=" << imgBrightness << " contrast=" << imgContrast
+                << " saturation=" << imgSaturation << " gamma=" << imgGamma;
+        }
     }
     params.frame_mixer = effectiveFrameMixerConfig(&params);
     const bool content_timed = params.frame_mixer == nullptr;
@@ -7444,9 +7612,17 @@ void QmlMainWindow::render()
     const double present_interval_s = refresh_interval_s;
     const bool stream_active = stream_session_active.loadAcquire() != 0;
     const bool timer_owned_playback = stream_active && mixer_active;
-    const double present_submit_interval_s = timer_owned_playback
+    double present_submit_interval_s = timer_owned_playback
         ? present_interval_s
         : (external_frame_pacing.loadAcquire() != 0 ? 0.0 : stream_interval_s);
+#if defined(Q_OS_MACOS)
+    // At display cadence, let MoltenVK FIFO pace the swapchain.
+    // A second clock can roll a late submit forward by a full refresh while
+    // we hold the drawable. Allow for fractional rates such as 59.94 Hz.
+    if (stream_active && render_backend == RenderBackend::Vulkan && present_vsync_enabled &&
+        present_submit_interval_s <= refresh_interval_s * 1.002)
+        present_submit_interval_s = 0.0;
+#endif
     const qint64 present_interval_us = static_cast<qint64>(qMax(1.0, vsync_duration * 1000000.0) + 0.5);
     const bool pending_overflow_waiting = hasPendingFrameOverflow();
     const bool pending_frame_waiting = snapshotQueueDepth() >= effectiveQueueDepthLimit() || hasPendingFrame();
@@ -8074,7 +8250,30 @@ void QmlMainWindow::render()
         .parts = &overlay_part,
         .num_parts = 1,
     };
-    if (composite_quick_overlay) {
+    // Max Render Resolution caps only the streamed picture, never the app: with a cap
+    // active the video (mixer, hooks, colour work -- everything in params) is rendered
+    // into a smaller intermediate texture, which is then upscaled onto the full-size
+    // swapchain with the Qt Quick overlay composited on top at native resolution.
+    // Menus/settings (no streamed frame) always render straight into the swapchain.
+    int video_render_cap = render_max_dimension.loadAcquire();
+    if (const int env_cap = qEnvironmentVariableIntValue("ROBZPLAY_RENDER_MAX_DIM"); env_cap > 0)
+        video_render_cap = env_cap;
+    const int swapchain_longest = qMax(swapchain_size.width(), swapchain_size.height());
+    struct pl_frame cap_frame = {};
+    bool use_video_cap = has_video && frame_mix.num_frames > 0
+        && video_render_cap > 0 && swapchain_longest > video_render_cap
+        && swapchain_size.width() > 64 && swapchain_size.height() > 64;
+    double video_cap_scale_x = 1.0;
+    double video_cap_scale_y = 1.0;
+    if (use_video_cap) {
+        const double s = static_cast<double>(video_render_cap) / static_cast<double>(swapchain_longest);
+        const QSize wanted(qMax(2, qRound(swapchain_size.width() * s)),
+                           qMax(2, qRound(swapchain_size.height() * s)));
+        video_cap_scale_x = static_cast<double>(wanted.width()) / static_cast<double>(swapchain_size.width());
+        video_cap_scale_y = static_cast<double>(wanted.height()) / static_cast<double>(swapchain_size.height());
+        use_video_cap = ensureVideoCapTexture(wanted);
+    }
+    if (composite_quick_overlay && !use_video_cap) {
         target_frame.overlays = &overlay;
         target_frame.num_overlays = 1;
     }
@@ -8221,6 +8420,27 @@ void QmlMainWindow::render()
             break;
         }
     }
+    if (use_video_cap) {
+        // The capped target gets the same colour metadata as the swapchain target, so
+        // the upscale pass is a pure resample with no second colour conversion. Its
+        // crop is the final picture rect scaled down to the intermediate size.
+        cap_frame.num_planes = 1;
+        // Inherit the swapchain plane's component layout; only the texture differs.
+        // The intermediate is opaque picture data, so declare no alpha: this keeps
+        // the upscale pass from premultiplying by whatever the unused alpha
+        // channel of the intermediate happens to contain.
+        cap_frame.planes[0] = target_frame.planes[0];
+        cap_frame.planes[0].texture = video_cap_tex;
+        cap_frame.repr = target_frame.repr;
+        cap_frame.repr.alpha = PL_ALPHA_NONE;
+        cap_frame.color = target_frame.color;
+        cap_frame.crop = {
+            target_frame.crop.x0 * static_cast<float>(video_cap_scale_x),
+            target_frame.crop.y0 * static_cast<float>(video_cap_scale_y),
+            target_frame.crop.x1 * static_cast<float>(video_cap_scale_x),
+            target_frame.crop.y1 * static_cast<float>(video_cap_scale_y),
+        };
+    }
     // Disable background transparency by default if the swapchain does not
     // appear to support alpha transaprency
     if (sw_frame.color_repr.alpha == PL_ALPHA_NONE)
@@ -8230,8 +8450,11 @@ void QmlMainWindow::render()
     if (hint_frame) {
         const float src_width = fabsf(pl_rect_w(hint_frame->crop));
         const float src_height = fabsf(pl_rect_h(hint_frame->crop));
-        const float dst_width = fabsf(pl_rect_w(target_frame.crop));
-        const float dst_height = fabsf(pl_rect_h(target_frame.crop));
+        // With the video cap active the picture is produced at the capped size, so the
+        // spatial-upscaler choice is based on that destination, not the full window.
+        const pl_rect2df &dst_crop = use_video_cap ? cap_frame.crop : target_frame.crop;
+        const float dst_width = fabsf(pl_rect_w(dst_crop));
+        const float dst_height = fabsf(pl_rect_h(dst_crop));
         if (src_width > 0.0f && src_height > 0.0f) {
             const float upscale_factor = qMin(dst_width / src_width, dst_height / src_height);
             fsrcnnx_hook = select_spatial_hook(video_preset, configured_upscaler, upscale_factor,
@@ -8369,9 +8592,55 @@ void QmlMainWindow::render()
         logLatencyStats("render_prep", render_call_begin_us - render_entry_us_local);
     if (render_call_begin_us >= render_setup_begin_us)
         logRenderSetupStats(render_call_begin_us, render_call_begin_us - render_setup_begin_us);
-    if (!(bypass_frame_queue
-        ? pl_render_image(placebo_renderer, &direct_render_frame, &target_frame, &params)
-        : pl_render_image_mix(placebo_renderer, &frame_mix, &target_frame, &params)))
+    bool rendered = false;
+    if (use_video_cap) {
+        // First pass: the streamed picture (frame mixer, hooks and colour work included)
+        // into the capped intermediate target. The UI overlay is not part of this pass.
+        rendered = bypass_frame_queue
+            ? pl_render_image(placebo_renderer, &direct_render_frame, &cap_frame, &params)
+            : pl_render_image_mix(placebo_renderer, &frame_mix, &cap_frame, &params);
+        if (rendered) {
+            // Second pass: upscale the finished picture onto the full-size swapchain
+            // and composite the Qt Quick overlay at native window resolution. The
+            // intermediate carries the target's colour metadata, so this pass only
+            // resamples -- every enhancement was already applied in the first pass and
+            // must not run twice.
+            if (composite_quick_overlay) {
+                target_frame.overlays = &overlay;
+                target_frame.num_overlays = 1;
+            }
+            struct pl_render_params blit_params = params;
+            blit_params.frame_mixer = nullptr;
+            blit_params.deinterlace_params = nullptr;
+            blit_params.distort_params = nullptr;
+            blit_params.deband_params = nullptr;
+            blit_params.sigmoid_params = nullptr;
+            blit_params.color_adjustment = nullptr;
+            blit_params.peak_detect_params = nullptr;
+            blit_params.color_map_params = nullptr;
+            blit_params.dither_params = nullptr;
+            blit_params.error_diffusion = nullptr;
+            blit_params.cone_params = nullptr;
+            blit_params.lut = nullptr;
+            blit_params.hooks = nullptr;
+            blit_params.num_hooks = 0;
+            blit_params.antiringing_strength = 0.0f;
+            rendered = pl_render_image(placebo_renderer, &cap_frame, &target_frame, &blit_params);
+        }
+        if (!rendered) {
+            qCWarning(chiakiGui) << "[render-scale] capped picture render failed; falling back to full resolution this frame";
+            if (composite_quick_overlay && !target_frame.overlays) {
+                target_frame.overlays = &overlay;
+                target_frame.num_overlays = 1;
+            }
+        }
+    }
+    if (!rendered) {
+        rendered = bypass_frame_queue
+            ? pl_render_image(placebo_renderer, &direct_render_frame, &target_frame, &params)
+            : pl_render_image_mix(placebo_renderer, &frame_mix, &target_frame, &params);
+    }
+    if (!rendered)
     {
         qCWarning(chiakiGui) << "Failed to render Placebo frame!";
         close_started_frame(false);
@@ -8459,14 +8728,19 @@ bool QmlMainWindow::nvidiaCard() const
 bool QmlMainWindow::event(QEvent *event)
 {
     switch (event->type()) {
+    case QEvent::Enter:
+        refreshStreamCursor();
+        break;
     case QEvent::MouseMove:
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonRelease:
         if (static_cast<QMouseEvent*>(event)->source() != Qt::MouseEventNotSynthesized)
             return true;
         if (session && !grab_input) {
-            if (event->type() == QEvent::MouseMove)
+            if (event->type() == QEvent::MouseMove) {
                 session->HandleMouseMoveEvent(static_cast<QMouseEvent*>(event), width(), height());
+                refreshStreamCursor(true);
+            }
             else if (event->type() == QEvent::MouseButtonPress)
                 session->HandleMousePressEvent(static_cast<QMouseEvent*>(event));
             else if (event->type() == QEvent::MouseButtonRelease)

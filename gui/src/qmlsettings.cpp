@@ -1,5 +1,8 @@
 #include "qmlsettings.h"
 #include "sessionlog.h"
+#ifdef Q_OS_MACOS
+#include "macNetworkDiagnostics.h"
+#endif
 
 #include <QSet>
 #include <QKeySequence>
@@ -152,6 +155,17 @@ void QmlSettings::setSharpening(int level)
     emit sharpeningChanged();
 }
 
+int QmlSettings::renderMaxDimension() const
+{
+    return settings->GetRenderMaxDimension();
+}
+
+void QmlSettings::setRenderMaxDimension(int pixels)
+{
+    settings->SetRenderMaxDimension(pixels);
+    emit renderMaxDimensionChanged();
+}
+
 int QmlSettings::pictureEnhanceMode() const
 {
     return settings->GetPictureEnhanceMode();
@@ -183,6 +197,50 @@ void QmlSettings::setDebandQuickEnabled(bool enabled)
 {
     settings->SetDebandQuickEnabled(enabled);
     emit debandQuickEnabledChanged();
+}
+
+float QmlSettings::imageBrightness() const
+{
+    return settings->GetImageBrightness();
+}
+
+void QmlSettings::setImageBrightness(float brightness)
+{
+    settings->SetImageBrightness(brightness);
+    emit imageBrightnessChanged();
+}
+
+float QmlSettings::imageContrast() const
+{
+    return settings->GetImageContrast();
+}
+
+void QmlSettings::setImageContrast(float contrast)
+{
+    settings->SetImageContrast(contrast);
+    emit imageContrastChanged();
+}
+
+float QmlSettings::imageSaturation() const
+{
+    return settings->GetImageSaturation();
+}
+
+void QmlSettings::setImageSaturation(float saturation)
+{
+    settings->SetImageSaturation(saturation);
+    emit imageSaturationChanged();
+}
+
+float QmlSettings::imageGamma() const
+{
+    return settings->GetImageGamma();
+}
+
+void QmlSettings::setImageGamma(float gamma)
+{
+    settings->SetImageGamma(gamma);
+    emit imageGammaChanged();
 }
 
 int QmlSettings::superResolution() const
@@ -2511,6 +2569,9 @@ void QmlSettings::runDiagnostics() const
         .arg(settings->GetSuperResolution())
         .arg(settings->GetHdrToSdr() ? QStringLiteral("on") : QStringLiteral("off"))
         .arg(settings->GetLutPath().isEmpty() ? QStringLiteral("none") : settings->GetLutPath());
+#ifdef Q_OS_MACOS
+    text += macNetworkSignatureDiagnostics();
+#endif
     text += QStringLiteral("\n--- latest stream log ---\n");
 
     const QString log_dir = GetLogBaseDir();
@@ -2812,6 +2873,10 @@ void QmlSettings::refreshAllKeys()
     emit translateModelBaseUrlChanged();
     emit showFpsCounterChanged();
     emit sharpeningChanged();
+    emit imageBrightnessChanged();
+    emit imageContrastChanged();
+    emit imageSaturationChanged();
+    emit imageGammaChanged();
     emit superResolutionChanged();
     emit superResModelChanged();
     emit languageChanged();

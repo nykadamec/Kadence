@@ -64,7 +64,7 @@ SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QStrin
 	else
 		CHIAKI_LOGI(&log, "Logging to file %s", filename.toLocal8Bit().constData());
 
-	CHIAKI_LOGI(&log, "Robz Play Version " ROBZPLAY_VERSION " (chiaki-ng " CHIAKI_VERSION ")");
+	CHIAKI_LOGI(&log, "Kadence Version " ROBZPLAY_VERSION " (chiaki-ng " CHIAKI_VERSION ")");
 }
 
 SessionLog::~SessionLog()

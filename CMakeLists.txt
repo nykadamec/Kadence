@@ -46,7 +46,7 @@ set(CHIAKI_VERSION ${CHIAKI_VERSION_MAJOR}.${CHIAKI_VERSION_MINOR}.${CHIAKI_VERS
 # Robz Play's own version. CHIAKI_VERSION above stays the chiaki-ng release it is based on.
 set(ROBZPLAY_VERSION_MAJOR 0)
 set(ROBZPLAY_VERSION_MINOR 5)
-set(ROBZPLAY_VERSION_PATCH 0)
+set(ROBZPLAY_VERSION_PATCH 2)
 set(ROBZPLAY_VERSION ${ROBZPLAY_VERSION_MAJOR}.${ROBZPLAY_VERSION_MINOR}.${ROBZPLAY_VERSION_PATCH})
 
 set(CPACK_PACKAGE_NAME "chiaki-ng")
@@ -62,6 +62,12 @@ include(CPack)
 set(CHIAKI_IS_SWITCH ${NSWITCH})
 
 if(APPLE)
+	# Homebrew can expose two OpenSSL versions at once (e.g. OpenSSL 4.x headers in
+	# /opt/homebrew/include and openssl@3 in /opt/homebrew/opt/openssl@3/include).
+	# Prefer the headers matching the linked libcrypto over the generic prefix.
+	if(EXISTS "/opt/homebrew/opt/openssl@3/include/openssl/opensslv.h")
+		include_directories(BEFORE "/opt/homebrew/opt/openssl@3/include")
+	endif()
 	if(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "arm64")
 		# The app bundles Homebrew's libraries, which are built for the macOS they were installed on,
 		# so the app can't run on anything older than the build machine's macOS; say so in Info.plist

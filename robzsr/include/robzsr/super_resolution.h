@@ -46,9 +46,10 @@ public:
 	bool initialized() const;
 	std::string gpuName() const;
 
-	// Writes an upscaled frame into `out`. Its dimensions decide the effective scale factor;
-	// they must be at most the model's factor times the input dimensions.
-	bool process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &out,
+	// Writes an upscaled frame into out. Its dimensions decide the effective scale factor;
+	// they must be at most the model's factor times the input dimensions. `color` describes
+	// the YCbCr matrix and range of the input; the output is written in the same format.
+	bool process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &out, const robzfg::ColorInfo &color,
 		Timing *timing = nullptr, std::string *error = nullptr);
 
 private:

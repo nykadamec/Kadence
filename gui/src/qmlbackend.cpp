@@ -10,6 +10,7 @@
 #include "chiaki/remote/holepunch.h"
 #ifdef Q_OS_MACOS
 #include "macWakeSleep.h"
+#include "macNetworkDiagnostics.h"
 #include <CoreVideo/CoreVideo.h>
 #include <pthread/qos.h>
 #elif defined(Q_OS_WINDOWS)
@@ -614,6 +615,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     window->setPictureEnhanceMode(settings->GetPictureEnhanceMode());
     window->setVibranceLevel(settings->GetVibranceLevel());
     window->setDebandQuickEnabled(settings->GetDebandQuickEnabled());
+    window->setRenderMaxDimension(settings->GetRenderMaxDimension());
     connect(settings_qml, &QmlSettings::languageChanged, this, [this]() {
         RobzTranslator::instance()->setLanguage(this->settings->GetLanguage());
         this->window->retranslateUi();
@@ -630,6 +632,10 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     });
     connect(settings_qml, &QmlSettings::debandQuickEnabledChanged, this, [this]() {
         this->window->setDebandQuickEnabled(this->settings->GetDebandQuickEnabled());
+    });
+    connect(settings_qml, &QmlSettings::renderMaxDimensionChanged, this, [this]() {
+        if (this->window)
+            this->window->setRenderMaxDimension(this->settings->GetRenderMaxDimension());
     });
     // Kadence: the screen translation follows its settings at once, also during a stream
     auto apply_translation = [this]() {
@@ -2046,7 +2052,9 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         // second press is made here, once, instead of an error and the way back to the home screen.
         const bool retry_connect = connect_retry_left > 0 && !session_ever_connected && session_info.duid.isEmpty()
             && (reason == CHIAKI_QUIT_REASON_CTRL_UNKNOWN || reason == CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED
-                || reason == CHIAKI_QUIT_REASON_CTRL_CONNECTION_REFUSED || reason == CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN);
+                || reason == CHIAKI_QUIT_REASON_CTRL_CONNECTION_REFUSED || reason == CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN
+                || reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN
+                || reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED);
         // Stream auto-recovery: a stream that was running and dropped (the network went
         // away, the console hiccuped) is picked up again without going back to the home
         // screen. The user ending the stream is not one of these, and neither is the console
@@ -2071,7 +2079,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 m += "\n" + tr("Reason") + ": \"" + reason_str + "\"";
             // Kadence: the console never took the connection; what most often helps
             if (reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN || reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED)
+            {
                 m += "\n\n" + tr("The PS5 did not accept the connection. If it is in rest mode, press the PS button on its controller to wake it, then press Play again.");
+#ifdef Q_OS_MACOS
+                if (reason_str.contains("Local Network", Qt::CaseInsensitive))
+                    m += "\n\n" + tr("macOS blocked access to the local network. Enable Kadence under System Settings > Privacy & Security > Local Network, then press Play again.");
+#endif
+            }
             // D2: the console refused because a session is already open somewhere.
             if (reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE)
                 m += "\n\n" + tr("The console already has a Remote Play connection open — the PS Remote Play app, another computer, or a session that did not close. Close it there, then press Play again.");
@@ -2782,6 +2796,9 @@ QString QmlBackend::saveDiagnostics()
             .arg(framegen->generateMs(), 0, 'f', 2).arg(framegen->lowOneFps(), 0, 'f', 1)
             .arg(framegen->outputLatencyMs(), 0, 'f', 1);
     }
+#ifdef Q_OS_MACOS
+    text += macNetworkSignatureDiagnostics();
+#endif
     text += QStringLiteral("\n--- latest session log ---\n");
 
     // The newest session log, and only its tail: a whole log can be many megabytes.

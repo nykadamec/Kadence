@@ -906,6 +906,18 @@ DialogView {
                         }
 
                         C.SettingRow {
+                            title: qsTr("Max Render Resolution")
+                            note: qsTr("Streamed picture only — lower renders faster on Retina; the app, menus and window stay full size")
+                            control: C.ComboBox {
+                                implicitWidth: 280
+                                readonly property var caps: [0, 1920, 1600, 1280]
+                                model: [qsTr("Full (Retina)"), qsTr("Max 1920 px"), qsTr("Max 1600 px"), qsTr("Max 1280 px")]
+                                currentIndex: Math.max(0, caps.indexOf(Chiaki.settings.renderMaxDimension))
+                                onActivated: index => Chiaki.settings.renderMaxDimension = caps[index]
+                            }
+                        }
+
+                        C.SettingRow {
                             title: qsTr("Picture Sharpening")
                             note: qsTr("Default: High")
                             control: C.ComboBox {
@@ -941,6 +953,98 @@ DialogView {
                                 model: [qsTr("Off"), qsTr("Subtle"), qsTr("Vivid")]
                                 currentIndex: Chiaki.settings.vibranceLevel
                                 onActivated: index => Chiaki.settings.vibranceLevel = index
+                            }
+                        }
+
+                        C.SettingRow {
+                            title: qsTr("Brightness")
+                            note: qsTr("Default: 0 (neutral). Raises or lowers overall lightness. Applies on every preset.")
+                            control: RowLayout {
+                                spacing: 10
+                                C.Slider {
+                                    id: imageBrightnessSlider
+                                    implicitWidth: 220
+                                    from: -1.0
+                                    to: 1.0
+                                    stepSize: 0.01
+                                    value: Chiaki.settings.imageBrightness
+                                    onMoved: Chiaki.settings.imageBrightness = value
+                                }
+                                Label {
+                                    text: imageBrightnessSlider.value.toFixed(2)
+                                    color: Theme.dim
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+
+                        C.SettingRow {
+                            title: qsTr("Contrast")
+                            note: qsTr("Default: 1 (neutral). Higher increases the gap between darks and lights.")
+                            control: RowLayout {
+                                spacing: 10
+                                C.Slider {
+                                    id: imageContrastSlider
+                                    implicitWidth: 220
+                                    from: 0.0
+                                    to: 2.0
+                                    stepSize: 0.01
+                                    value: Chiaki.settings.imageContrast
+                                    onMoved: Chiaki.settings.imageContrast = value
+                                }
+                                Label {
+                                    text: imageContrastSlider.value.toFixed(2)
+                                    color: Theme.dim
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+
+                        C.SettingRow {
+                            title: qsTr("Saturation")
+                            note: qsTr("Default: 1 (neutral). 0 is grayscale, higher intensifies colours.")
+                            control: RowLayout {
+                                spacing: 10
+                                C.Slider {
+                                    id: imageSaturationSlider
+                                    implicitWidth: 220
+                                    from: 0.0
+                                    to: 2.0
+                                    stepSize: 0.01
+                                    value: Chiaki.settings.imageSaturation
+                                    onMoved: Chiaki.settings.imageSaturation = value
+                                }
+                                Label {
+                                    text: imageSaturationSlider.value.toFixed(2)
+                                    color: Theme.dim
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+
+                        C.SettingRow {
+                            title: qsTr("Gamma")
+                            note: qsTr("Default: 1 (neutral). Higher lifts midtones without crushing blacks.")
+                            control: RowLayout {
+                                spacing: 10
+                                C.Slider {
+                                    id: imageGammaSlider
+                                    implicitWidth: 220
+                                    from: 0.5
+                                    to: 2.0
+                                    stepSize: 0.01
+                                    value: Chiaki.settings.imageGamma
+                                    onMoved: Chiaki.settings.imageGamma = value
+                                }
+                                Label {
+                                    text: imageGammaSlider.value.toFixed(2)
+                                    color: Theme.dim
+                                    font.family: Theme.mono
+                                    font.pixelSize: 12
+                                }
                             }
                         }
 
@@ -1371,7 +1475,7 @@ DialogView {
                             Layout.topMargin: 8
                             Layout.bottomMargin: 8
                             visible: root.restartPending
-                            text: qsTr("Takes effect after Robz Play restarts. You will be asked when you leave the settings.")
+                            text: qsTr("Takes effect after Kadence restarts. You will be asked when you leave the settings.")
                             color: Theme.warn
                             font.family: Theme.body
                             font.pixelSize: 13
@@ -3447,7 +3551,7 @@ DialogView {
 
                         C.SettingRow {
                             title: qsTr("Reset to factory settings")
-                            note: qsTr("Robz Play goes back to how it was on its first start: the registered consoles, the PSN sign-in, every setting and profile, the key mappings and the logs are removed.")
+                            note: qsTr("Kadence goes back to how it was on its first start: the registered consoles, the PSN sign-in, every setting and profile, the key mappings and the logs are removed.")
                             control: C.Button {
                                 id: factoryResetButton
                                 filled: true
@@ -3584,7 +3688,7 @@ DialogView {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Robz Play writes every start and every stream into a log file. When something goes wrong - for example the picture stays black after Play and you are taken back to the home screen - the log of that stream says why. Ask for help on Discord with that log or with the diagnostics file.")
+                        text: qsTr("Kadence writes every start and every stream into a log file. When something goes wrong - for example the picture stays black after Play and you are taken back to the home screen - the log of that stream says why. Ask for help on Discord with that log or with the diagnostics file.")
                         color: Theme.dim
                         font.pixelSize: 15
                         wrapMode: Text.Wrap
@@ -4005,7 +4109,7 @@ DialogView {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Reset Robz Play to factory settings?")
+                        text: qsTr("Reset Kadence to factory settings?")
                         color: Theme.txt
                         font.family: Theme.display
                         font.weight: Font.Bold
@@ -4016,7 +4120,7 @@ DialogView {
 
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("Robz Play goes back to how it was on its first start. All of this is removed from this PC for good:")
+                    text: qsTr("Kadence goes back to how it was on its first start. All of this is removed from this PC for good:")
                     color: Theme.dim
                     font.pixelSize: 15
                     wrapMode: Text.Wrap
@@ -4072,7 +4176,7 @@ DialogView {
                             verticalCenter: parent.verticalCenter
                             margins: 14
                         }
-                        text: qsTr("<b>This cannot be undone.</b> To keep a copy of your settings, export them to a file first. Robz Play then restarts like a new installation. chiaki-ng's own settings and a shortcut added to Steam are not touched.")
+                        text: qsTr("<b>This cannot be undone.</b> To keep a copy of your settings, export them to a file first. Kadence then restarts like a new installation. chiaki-ng's own settings and a shortcut added to Steam are not touched.")
                         color: Theme.txt
                         font.pixelSize: 14
                         wrapMode: Text.Wrap
@@ -4083,7 +4187,7 @@ DialogView {
                 Label {
                     Layout.fillWidth: true
                     visible: factoryResetDialog.failed
-                    text: qsTr("Robz Play could not be started again, so nothing was removed.")
+                    text: qsTr("Kadence could not be started again, so nothing was removed.")
                     color: Theme.warn
                     font.pixelSize: 14
                     wrapMode: Text.Wrap
@@ -4140,7 +4244,7 @@ DialogView {
             parent: Overlay.overlay
             x: Math.round((root.width - width) / 2)
             y: Math.round((root.height - height) / 2)
-            title: qsTr("About Robz Play")
+            title: qsTr("About Kadence")
             modal: true
             standardButtons: Dialog.Ok
             Material.roundedScale: Material.MediumScale
@@ -4164,7 +4268,7 @@ DialogView {
                     Layout.preferredWidth: 400
                     verticalAlignment: Text.AlignTop
                     wrapMode: Text.Wrap
-                    text: "<h1>Robz Play</h1> version %1
+                    text: "<h1>Kadence</h1> version %1
                         <p>PS5 Remote Play with PC frame generation.</p>
                         <h2>Based on chiaki-ng</h2> by Street Pea, a fork of Chiaki by Florian Markl
 

@@ -114,10 +114,16 @@ include_directories("${CHIAKI_LIB_PROTO_INCLUDE_DIR}")
 
 if(CHIAKI_LIB_ENABLE_OPUS)
 	find_package(Opus REQUIRED)
-	include_directories(${Opus_INCLUDE_DIRS})
+	# Homebrew's generic /opt/homebrew/include must not outrank the openssl@3 headers.
+	include_directories(SYSTEM ${Opus_INCLUDE_DIRS})
 endif()
 
 add_library(chiaki-lib ${HEADER_FILES} ${SOURCE_FILES} ${CHIAKI_LIB_PROTO_SOURCE_FILES} ${CHIAKI_LIB_PROTO_HEADER_FILES})
+# Opus and other Homebrew packages can add /opt/homebrew/include as a plain -I,
+# which would otherwise shadow the openssl@3 headers that match the linked libcrypto.
+if(APPLE AND EXISTS "/opt/homebrew/opt/openssl@3/include/openssl/opensslv.h")
+	target_include_directories(chiaki-lib BEFORE PRIVATE "/opt/homebrew/opt/openssl@3/include")
+endif()
 if(WIN32 AND NOT CHIAKI_USE_SYSTEM_CURL AND NOT CHIAKI_LIB_ENABLE_MBEDTLS)
 	target_compile_definitions(chiaki-lib PRIVATE CHIAKI_CURL_SCHANNEL_AIA=1)
 endif()
@@ -132,7 +138,7 @@ add_dependencies(chiaki-lib chiaki-pb)
 set_target_properties(chiaki-lib PROPERTIES OUTPUT_NAME chiaki)
 
 if(WIN32)
-	target_link_libraries(chiaki-lib wsock32 ws2_32 bcrypt iphlpapi)
+	target_link_libraries(chiaki-lib wsock32 ws2_32 bcrypt iphlpapi winmm)
 	if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
 		target_link_libraries(chiaki-lib crypt32)
 	endif()

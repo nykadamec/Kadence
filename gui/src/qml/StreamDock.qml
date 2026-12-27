@@ -20,6 +20,23 @@ FocusScope {
     signal placeboSettingsRequested()
     signal endStreamRequested()
 
+    // True while the menu holding the dock is open. The dock can be hidden by the menu
+    // controller (Escape, menu button, closeRequested) without this item knowing, so the
+    // popups — which live in their own overlay window — have to be closed explicitly then.
+    property bool menuOpen: true
+
+    function closePopups() {
+        if (picturePopup.opened)
+            picturePopup.close();
+        if (volumePopup.opened)
+            volumePopup.close();
+    }
+
+    onMenuOpenChanged: {
+        if (!menuOpen)
+            closePopups();
+    }
+
     // Clean Daylight / Clean Dark tokens (see Theme.qml): white dock in light mode,
     // dark dock in dark mode, active prominent button = inverted primary
     readonly property color cCard: Theme.chip
@@ -46,7 +63,7 @@ FocusScope {
     function rowOne() {
         return [presetDefault, presetHighQuality, presetSpatial, presetAdvanced, presetCustom,
                 displayButton, translateButton, translateSettingsButton,
-                rendererButton, fpsButton, compareButton, sharpenButton, enhanceButton];
+                rendererButton, fpsButton, compareButton, sharpenButton, enhanceButton, pictureButton, renderResButton];
     }
 
     function rowTwo() {
@@ -139,7 +156,7 @@ FocusScope {
         focusPolicy: Qt.StrongFocus
         activeFocusOnTab: true
 
-        readonly property color iconColor: btn.danger ? dock.cDanger
+        readonly property color iconColor: btn.danger ? "#FFFFFF"
             : (btn.active && btn.prominent) ? dock.cOnAccent
             : btn.active ? dock.cAccentSoft
             : dock.cText
@@ -423,6 +440,38 @@ FocusScope {
                         badge: mode > 0 ? String(mode) : ""
                         onClicked: Chiaki.settings.pictureEnhanceMode = (mode + 1) % 5
                     }
+
+                    DockButton {
+                        id: pictureButton
+                        iconSource: "qrc:/icons/dock/contrast.svg"
+                        readonly property bool adjusted: Chiaki.settings.vibranceLevel > 0
+                            || Math.abs(Chiaki.settings.imageBrightness) > 0.001
+                            || Math.abs(Chiaki.settings.imageContrast - 1) > 0.001
+                            || Math.abs(Chiaki.settings.imageSaturation - 1) > 0.001
+                            || Math.abs(Chiaki.settings.imageGamma - 1) > 0.001
+                        tip: qsTr("Picture adjustments — vibrance, brightness, contrast, saturation, gamma")
+                        active: adjusted
+                        onClicked: {
+                            if (picturePopup.opened)
+                                picturePopup.close();
+                            else
+                                picturePopup.open();
+                        }
+                    }
+
+                    DockButton {
+                        id: renderResButton
+                        iconSource: "qrc:/icons/dock/monitor.svg"
+                        readonly property var caps: [0, 1920, 1600, 1280]
+                        readonly property int cap: Chiaki.settings.renderMaxDimension
+                        tip: qsTr("Stream render resolution: %1 — click to lower for more FPS").arg(cap > 0 ? qsTr("max %1 px").arg(cap) : qsTr("Full Retina"))
+                        active: cap > 0
+                        badge: cap > 0 ? String(cap) : ""
+                        onClicked: {
+                            const i = caps.indexOf(cap);
+                            Chiaki.settings.renderMaxDimension = caps[(i + 1) % caps.length];
+                        }
+                    }
                 }
             }
 
@@ -443,7 +492,12 @@ FocusScope {
                         adjustable: true
                         rowIndex: 1
                         onAdjust: (delta) => Chiaki.settings.audioVolume = Math.max(0, Math.min(128, Chiaki.settings.audioVolume + delta * 4))
-                        onClicked: volumePopup.open()
+                        onClicked: {
+                            if (volumePopup.opened)
+                                volumePopup.close();
+                            else
+                                volumePopup.open();
+                        }
                     }
 
                     DockButton {
@@ -622,7 +676,7 @@ FocusScope {
         y: -height - 12
         width: 230
         padding: 14
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         background: Rectangle {
             color: Theme.panel
@@ -659,6 +713,192 @@ FocusScope {
                 stepSize: 1
                 value: Chiaki.settings.audioVolume
                 onMoved: Chiaki.settings.audioVolume = value
+            }
+        }
+    }
+
+    // Picture adjustments: vibrance, brightness, contrast, saturation and gamma, applied live to
+    // the stream on every preset. Opens from the contrast icon in the dock; Reset returns to neutral.
+    Popup {
+        id: picturePopup
+        parent: pictureButton
+        x: Math.round((pictureButton.width - width) / 2)
+        y: -height - 12
+        width: 320
+        padding: 14
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+        background: Rectangle {
+            color: Theme.panel
+            radius: 12
+            border.width: 1
+            border.color: dock.cBorder
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 9
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Picture")
+                    color: dock.cText
+                    font.pixelSize: 13
+                    font.bold: true
+                }
+                Label {
+                    text: qsTr("Reset")
+                    color: dock.cAccentSoft
+                    font.pixelSize: 12
+                    font.bold: true
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            Chiaki.settings.vibranceLevel = 0
+                            Chiaki.settings.imageBrightness = 0
+                            Chiaki.settings.imageContrast = 1
+                            Chiaki.settings.imageSaturation = 1
+                            Chiaki.settings.imageGamma = 1
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.preferredWidth: 72
+                    text: qsTr("Vibrance")
+                    color: dock.cText
+                    font.pixelSize: 12
+                }
+                Slider {
+                    id: pictureVibranceSlider
+                    Layout.fillWidth: true
+                    from: 0
+                    to: 2
+                    stepSize: 1
+                    value: Chiaki.settings.vibranceLevel
+                    onMoved: Chiaki.settings.vibranceLevel = value
+                }
+                Label {
+                    Layout.preferredWidth: 46
+                    horizontalAlignment: Text.AlignRight
+                    text: [qsTr("Off"), qsTr("Subtle"), qsTr("Vivid")][Math.round(pictureVibranceSlider.value)]
+                    color: dock.cAccentSoft
+                    font.pixelSize: 11
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.preferredWidth: 72
+                    text: qsTr("Brightness")
+                    color: dock.cText
+                    font.pixelSize: 12
+                }
+                Slider {
+                    id: pictureBrightnessSlider
+                    Layout.fillWidth: true
+                    from: -1.0
+                    to: 1.0
+                    stepSize: 0.01
+                    value: Chiaki.settings.imageBrightness
+                    onMoved: Chiaki.settings.imageBrightness = value
+                }
+                Label {
+                    Layout.preferredWidth: 46
+                    horizontalAlignment: Text.AlignRight
+                    text: pictureBrightnessSlider.value.toFixed(2)
+                    color: dock.cAccentSoft
+                    font.pixelSize: 11
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.preferredWidth: 72
+                    text: qsTr("Contrast")
+                    color: dock.cText
+                    font.pixelSize: 12
+                }
+                Slider {
+                    id: pictureContrastSlider
+                    Layout.fillWidth: true
+                    from: 0.0
+                    to: 2.0
+                    stepSize: 0.01
+                    value: Chiaki.settings.imageContrast
+                    onMoved: Chiaki.settings.imageContrast = value
+                }
+                Label {
+                    Layout.preferredWidth: 46
+                    horizontalAlignment: Text.AlignRight
+                    text: pictureContrastSlider.value.toFixed(2)
+                    color: dock.cAccentSoft
+                    font.pixelSize: 11
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.preferredWidth: 72
+                    text: qsTr("Saturation")
+                    color: dock.cText
+                    font.pixelSize: 12
+                }
+                Slider {
+                    id: pictureSaturationSlider
+                    Layout.fillWidth: true
+                    from: 0.0
+                    to: 2.0
+                    stepSize: 0.01
+                    value: Chiaki.settings.imageSaturation
+                    onMoved: Chiaki.settings.imageSaturation = value
+                }
+                Label {
+                    Layout.preferredWidth: 46
+                    horizontalAlignment: Text.AlignRight
+                    text: pictureSaturationSlider.value.toFixed(2)
+                    color: dock.cAccentSoft
+                    font.pixelSize: 11
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.preferredWidth: 72
+                    text: qsTr("Gamma")
+                    color: dock.cText
+                    font.pixelSize: 12
+                }
+                Slider {
+                    id: pictureGammaSlider
+                    Layout.fillWidth: true
+                    from: 0.5
+                    to: 2.0
+                    stepSize: 0.01
+                    value: Chiaki.settings.imageGamma
+                    onMoved: Chiaki.settings.imageGamma = value
+                }
+                Label {
+                    Layout.preferredWidth: 46
+                    horizontalAlignment: Text.AlignRight
+                    text: pictureGammaSlider.value.toFixed(2)
+                    color: dock.cAccentSoft
+                    font.pixelSize: 11
+                }
             }
         }
     }

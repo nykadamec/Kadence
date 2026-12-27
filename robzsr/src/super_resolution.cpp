@@ -29,9 +29,10 @@ inline float clampf(float v, float lo, float hi)
 	return v < lo ? lo : (v > hi ? hi : v);
 }
 
-// Sample one plane bilinearly in normalised [0,1] coordinates. `step` is the distance
-// between two samples of the same kind (1 for luma, 2 for interleaved NV12/P010 chroma),
-// `offset` picks Cb (0) or Cr (1) inside a chroma pair.
+// Sample one plane bilinearly in pixel coordinates clamped to the plane. `step` is the
+// distance between two samples of the same kind (1 for luma, 2 for interleaved NV12/P010
+// chroma), `offset` picks Cb (0) or Cr (1) inside a chroma pair. Returns the code value:
+// 0..255 for 8-bit, 0..1023 for P010 (10 bits in the upper bits of a 16-bit word).
 float samplePlane(const uint8_t *plane, int stride, int w, int h, float sx, float sy,
 	int sample_bytes, int step = 1, int offset = 0)
 {
@@ -60,6 +61,91 @@ inline void storeSample(uint8_t *dst, float v, int sample_bytes)
 		// P010 stores 10 bits in the high bits of a 16-bit word; clamping to 255 here would
 		// crush the whole HDR range and shift chroma towards green.
 		*(uint16_t *)dst = (uint16_t)(clampf(v, 0.f, 1023.f) + 0.5f) << 6;
+}
+
+// YCbCr matrix coefficients and code-value ranges of the stream. PS5 Remote Play is BT.709
+// limited-range SDR in 8 bits, or BT.2020 limited-range P010 for HDR. The previous code
+// assumed BT.601 full range for everything and also halved the chroma amplitude.
+struct YuvParams
+{
+	float kr = 0.2126f;
+	float kb = 0.0722f;
+	float kg = 1.0f - kr - kb;
+	float y_offset = 16.0f;
+	float y_scale = 219.0f;
+	float c_offset = 128.0f;
+	float c_scale = 224.0f;
+};
+
+YuvParams makeYuvParams(const robzfg::ColorInfo &color, int sample_bytes)
+{
+	YuvParams p;
+	if (color.matrix == robzfg::ColorMatrix::BT601)
+	{
+		p.kr = 0.299f;
+		p.kb = 0.114f;
+	}
+	else if (color.matrix == robzfg::ColorMatrix::BT2020)
+	{
+		p.kr = 0.2627f;
+		p.kb = 0.0593f;
+	}
+	p.kg = 1.0f - p.kr - p.kb;
+	if (sample_bytes == 1)
+	{
+		if (color.full_range)
+		{
+			p.y_offset = 0.0f;
+			p.y_scale = 255.0f;
+			p.c_offset = 128.0f;
+			p.c_scale = 255.0f;
+		}
+	}
+	else
+	{
+		// 10-bit codes in 0..1023
+		if (color.full_range)
+		{
+			p.y_offset = 0.0f;
+			p.y_scale = 1023.0f;
+			p.c_offset = 512.0f;
+			p.c_scale = 1023.0f;
+		}
+		else
+		{
+			p.y_offset = 64.0f;
+			p.y_scale = 876.0f;
+			p.c_offset = 512.0f;
+			p.c_scale = 896.0f;
+		}
+	}
+	return p;
+}
+
+inline void yuvToRgb(float y_code, float cb_code, float cr_code, const YuvParams &p, float &r, float &g, float &b)
+{
+	const float y = (y_code - p.y_offset) / p.y_scale;
+	const float cb = (cb_code - p.c_offset) / p.c_scale;
+	const float cr = (cr_code - p.c_offset) / p.c_scale;
+	const float rr = y + 2.0f * (1.0f - p.kr) * cr;
+	const float bb = y + 2.0f * (1.0f - p.kb) * cb;
+	const float gg = y - 2.0f * p.kb * (1.0f - p.kb) / p.kg * cb - 2.0f * p.kr * (1.0f - p.kr) / p.kg * cr;
+	r = clampf(rr, 0.0f, 1.0f);
+	g = clampf(gg, 0.0f, 1.0f);
+	b = clampf(bb, 0.0f, 1.0f);
+}
+
+inline void rgbToYuv(float r, float g, float b, const YuvParams &p, float &y_code, float &cb_code, float &cr_code)
+{
+	r = clampf(r, 0.0f, 1.0f);
+	g = clampf(g, 0.0f, 1.0f);
+	b = clampf(b, 0.0f, 1.0f);
+	const float y = p.kr * r + p.kg * g + p.kb * b;
+	const float cb = (b - y) / (2.0f * (1.0f - p.kb));
+	const float cr = (r - y) / (2.0f * (1.0f - p.kr));
+	y_code = p.y_offset + p.y_scale * y;
+	cb_code = p.c_offset + p.c_scale * cb;
+	cr_code = p.c_offset + p.c_scale * cr;
 }
 } // namespace
 
@@ -132,7 +218,7 @@ std::string SuperResampler::gpuName() const
 }
 
 bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &out,
-	Timing *timing, std::string *error)
+	const robzfg::ColorInfo &color, Timing *timing, std::string *error)
 {
 	const auto begin = std::chrono::steady_clock::now();
 	auto fail = [&](const char *what) {
@@ -146,9 +232,12 @@ bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &
 		return fail("invalid frame passed to super resolution");
 	if (out.width > in.width * d->network_scale || out.height > in.height * d->network_scale)
 		return fail("requested output is larger than the network scale allows");
+	if ((out.width % 2) != 0 || (out.height % 2) != 0)
+		return fail("super resolution output size must be even");
+	if (out.sample_bytes != in.sample_bytes)
+		return fail("super resolution output format does not match the input");
 
-	const float range = in.sample_bytes == 1 ? 255.f : 1023.f;
-	const float half = range * 0.5f;
+	const YuvParams yuv = makeYuvParams(color, in.sample_bytes);
 
 	// The network does a fixed x4 upscale. Feed it a correspondingly smaller image so its
 	// output has the requested size; that also keeps the convolution cost bounded.
@@ -165,12 +254,14 @@ bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &
 			// NV12/P010 chroma is interleaved (Cb,Cr,Cb,Cr...). Reading it as a plain plane
 			// mixes neighbouring Cb and Cr samples and shows up as green/purple speckles.
 			const float cb = samplePlane(in.uv, in.uv_stride, in.width / 2, in.height / 2,
-				sx / 2.f, sy / 2.f, in.sample_bytes, 2, 0) - half;
+				sx / 2.f, sy / 2.f, in.sample_bytes, 2, 0);
 			const float cr = samplePlane(in.uv, in.uv_stride, in.width / 2, in.height / 2,
-				sx / 2.f, sy / 2.f, in.sample_bytes, 2, 1) - half;
-			net_input.channel(0)[y * nw + x] = clampf(yy + 1.402f * cr, 0.f, range) / range;
-			net_input.channel(1)[y * nw + x] = clampf(yy - 0.344136f * cb - 0.714136f * cr, 0.f, range) / range;
-			net_input.channel(2)[y * nw + x] = clampf(yy + 1.772f * cb, 0.f, range) / range;
+				sx / 2.f, sy / 2.f, in.sample_bytes, 2, 1);
+			float r, g, b;
+			yuvToRgb(yy, cb, cr, yuv, r, g, b);
+			net_input.channel(0)[y * nw + x] = r;
+			net_input.channel(1)[y * nw + x] = g;
+			net_input.channel(2)[y * nw + x] = b;
 		}
 	}
 
@@ -187,34 +278,32 @@ bool SuperResampler::process(const robzfg::Nv12View &in, const robzfg::Nv12Mut &
 		for (int x = 0; x < out.width; x++)
 		{
 			const int src = y * rgb.w + x;
-			const float r = rgb.channel(0)[src];
-			const float g = rgb.channel(1)[src];
-			const float b = rgb.channel(2)[src];
-			const float luma = (0.299f * r + 0.587f * g + 0.114f * b) * range;
-			const float cb = (-0.168736f * r - 0.331264f * g + 0.5f * b) * range + half;
-			const float cr = (0.5f * r - 0.418688f * g - 0.081312f * b) * range + half;
-			storeSample(out.y + y * out.y_stride + x * in.sample_bytes, luma, in.sample_bytes);
+			float luma, cb, cr;
+			rgbToYuv(rgb.channel(0)[src], rgb.channel(1)[src], rgb.channel(2)[src], yuv, luma, cb, cr);
+			storeSample(out.y + (size_t)y * out.y_stride + (size_t)x * in.sample_bytes, luma, in.sample_bytes);
 		}
 	}
-	// Chroma is a 2x2 box average of the upscaled RGB picture.
+	// Chroma is a 2x2 box average of the upscaled RGB picture, converted with the same matrix
+	// and range as the input so the colours keep their saturation and black/white levels.
 	for (int y = 0; y < out.height / 2; y++)
 	{
 		for (int x = 0; x < out.width / 2; x++)
 		{
-			float cb = 0.f, cr = 0.f;
+			float cb_sum = 0.f, cr_sum = 0.f;
 			for (int dy = 0; dy < 2; dy++)
 			{
 				for (int dx = 0; dx < 2; dx++)
 				{
 					const int src = (y * 2 + dy) * rgb.w + x * 2 + dx;
-					const float r = rgb.channel(0)[src], g = rgb.channel(1)[src], b = rgb.channel(2)[src];
-					cb += (-0.168736f * r - 0.331264f * g + 0.5f * b) * half + half;
-					cr += (0.5f * r - 0.418688f * g - 0.081312f * b) * half + half;
+					float luma, cb, cr;
+					rgbToYuv(rgb.channel(0)[src], rgb.channel(1)[src], rgb.channel(2)[src], yuv, luma, cb, cr);
+					cb_sum += cb;
+					cr_sum += cr;
 				}
 			}
-			const int idx = y * out.uv_stride / in.sample_bytes + x * 2;
-			storeSample(out.uv + idx * in.sample_bytes, cb * 0.25f, in.sample_bytes);
-			storeSample(out.uv + (idx + 1) * in.sample_bytes, cr * 0.25f, in.sample_bytes);
+			uint8_t *dst = out.uv + (size_t)y * out.uv_stride + (size_t)x * 2 * in.sample_bytes;
+			storeSample(dst, cb_sum * 0.25f, in.sample_bytes);
+			storeSample(dst + in.sample_bytes, cr_sum * 0.25f, in.sample_bytes);
 		}
 	}
 

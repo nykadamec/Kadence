@@ -3,6 +3,9 @@
 
 #include "framegen.h"
 
+#ifdef __APPLE__
+#include <robzfg/apple_interpolator.h>
+#endif
 #include <robzfg/dedup.h>
 #include <robzfg/rife_interpolator.h>
 #include <robzfg/timeline.h>
@@ -271,10 +274,96 @@ AVFrame *allocLike(const AVFrame *src)
 struct FrameGenStage::Engine
 {
 	robzfg::RifeInterpolator rife;
+#ifdef __APPLE__
+	// Apple's VideoToolbox low-latency interpolator (macOS 26+): measured on an M1 about 30%
+	// faster than RIFE Metal at 1080p, with higher PSNR. Preferred where it works (8-bit
+	// limited-range SDR NV12); RIFE Metal is the fallback for 10-bit/HDR or if it fails.
+	std::unique_ptr<robzfg::AppleInterpolator> apple;
+	bool use_apple = false;
+	bool rife_inited = false;
+	struct StoredPicture
+	{
+		int width = 0;
+		int height = 0;
+		int sample_bytes = 1;
+		robzfg::ColorInfo color;
+		std::vector<uint8_t> y;
+		std::vector<uint8_t> uv;
+	};
+	// The last two new pictures, kept only so that a switch from Apple to RIFE can seed RIFE
+	// with the pair it needs. Ring of two; history[hist_next] is the older one when count == 2.
+	StoredPicture history[2];
+	int hist_next = 0;
+	int hist_count = 0;
+
+	void rememberPicture(const robzfg::Nv12View &view, const robzfg::ColorInfo &color)
+	{
+		StoredPicture &slot = history[hist_next];
+		slot.width = view.width;
+		slot.height = view.height;
+		slot.sample_bytes = view.sample_bytes;
+		slot.color = color;
+		const size_t row_bytes = (size_t)view.width * view.sample_bytes;
+		const size_t uv_rows = (size_t)view.height / 2;
+		slot.y.resize(row_bytes * view.height);
+		slot.uv.resize(row_bytes * uv_rows);
+		for(int row = 0; row < view.height; row++)
+			memcpy(slot.y.data() + (size_t)row * row_bytes, view.y + (size_t)row * view.y_stride, row_bytes);
+		for(size_t row = 0; row < uv_rows; row++)
+			memcpy(slot.uv.data() + row * row_bytes, view.uv + row * (size_t)view.uv_stride, row_bytes);
+		hist_next = (hist_next + 1) % 2;
+		if(hist_count < 2)
+			hist_count++;
+	}
+
+	bool pushStored(const StoredPicture &slot, std::string *error)
+	{
+		if(slot.width <= 0 || slot.y.empty())
+			return true;
+		robzfg::Nv12View view;
+		view.width = slot.width;
+		view.height = slot.height;
+		view.sample_bytes = slot.sample_bytes;
+		view.y = slot.y.data();
+		view.y_stride = slot.width * slot.sample_bytes;
+		view.uv = slot.uv.data();
+		view.uv_stride = slot.width * slot.sample_bytes;
+		return rife.push(view, slot.color, error);
+	}
+
+	// Switches from Apple's engine to RIFE because Apple cannot take this frame. Seeds RIFE
+	// with the pictures before the current one, then the caller pushes the current one too.
+	bool switchToRife(std::string *error)
+	{
+		if(!use_apple)
+			return true;
+		qCInfo(robzFrameGen) << "Switching frame generation from Apple VideoToolbox to RIFE (frame not supported by Apple's engine)";
+		use_apple = false;
+		apple.reset();
+		if(!rife_inited)
+		{
+			if(!rife.init(rife_config, error))
+				return false;
+			rife_inited = true;
+		}
+		bool ok = true;
+		if(hist_count >= 2)
+		{
+			ok = pushStored(history[hist_next], error);
+			if(ok)
+				ok = pushStored(history[(hist_next + 1) % 2], error);
+		}
+		else if(hist_count == 1)
+			ok = pushStored(history[(hist_next + 1) % 2], error);
+		hist_count = 0;
+		return ok;
+	}
+#endif
 	robzfg::DuplicateDetector dedup;
 	robzsr::SuperResampler superres;
 	bool superres_ok = false;
 	bool ok = false;
+	robzfg::RifeInterpolator::Config rife_config;
 
 	// ROBZPLAY_FRAMEGEN_FAKE_MS=<ms>: instead of the GPU, a stand-in that takes that long for
 	// the first frame of a pair at high motion detail (less at the lower levels, a fifth for
@@ -288,43 +377,154 @@ struct FrameGenStage::Engine
 	bool fake_estimated = false;
 	float fake_field_time = 0.5f;
 
-	bool init(const robzfg::RifeInterpolator::Config &rife_config, std::string *error)
+	bool init(const robzfg::RifeInterpolator::Config &new_rife_config, std::string *error)
 	{
 		fake_ms = qEnvironmentVariable("ROBZPLAY_FRAMEGEN_FAKE_MS").toDouble();
-		if(fake_ms <= 0.0)
-			return rife.init(rife_config, error);
-		fake_divisor = rife_config.flow_divisor;
-		return true;
+		rife_config = new_rife_config;
+		if(fake_ms > 0.0)
+		{
+			fake_divisor = new_rife_config.flow_divisor;
+			return true;
+		}
+#ifdef __APPLE__
+		// ROBZPLAY_FRAMEGEN_BACKEND=rife forces the RIFE backend (for comparisons / debugging).
+		const QByteArray backend = qgetenv("ROBZPLAY_FRAMEGEN_BACKEND").toLower();
+		const bool allow_apple = backend.isEmpty() || backend == "apple" || backend == "auto" || backend == "vt";
+		if(allow_apple && robzfg::AppleInterpolator::supported())
+		{
+			auto candidate = std::make_unique<robzfg::AppleInterpolator>();
+			robzfg::AppleInterpolator::Config apple_config;
+			// Quarters cover everything the live timeline asks for: 0.5 for 30/60 -> 60,
+			// 0.25/0.5/0.75 for 30 -> 120 and for the rational 30 -> 40 cadence.
+			apple_config.phases = { 0.25f, 0.5f, 0.75f };
+			// Apple's output is cleaner (higher PSNR) but softer than the real frames; this
+			// brings the Laplacian detail back up to roughly RIFE's level (see lab results).
+			apple_config.sharpen = 1.0f;
+			std::string apple_error;
+			if(candidate->init(apple_config, &apple_error))
+			{
+				apple = std::move(candidate);
+				use_apple = true;
+				rife_inited = false;
+				return true;
+			}
+			qCWarning(robzFrameGen).noquote() << "Apple frame interpolation unavailable, using RIFE:" << QString::fromStdString(apple_error);
+		}
+#endif
+		rife_inited = rife.init(rife_config, error);
+		return rife_inited;
+	}
+
+	bool usingApple() const
+	{
+#ifdef __APPLE__
+		return use_apple;
+#else
+		return false;
+#endif
 	}
 
 	std::string gpuName() const
 	{
+#ifdef __APPLE__
+		if(use_apple)
+			return apple->gpuName();
+#endif
 		return fake_ms > 0.0 ? std::string("a stand-in for the GPU (ROBZPLAY_FRAMEGEN_FAKE_MS)") : rife.gpuName();
 	}
 
 	// Why the fastest backend is not in use, empty when it is.
 	std::string backendNote() const
 	{
-		return fake_ms > 0.0 ? std::string() : rife.backendNote();
+		if(fake_ms > 0.0)
+			return std::string();
+#ifdef __APPLE__
+		if(use_apple)
+			return std::string();
+#endif
+		return rife.backendNote();
+	}
+
+	bool setFlowDivisor(int divisor)
+	{
+		rife_config.flow_divisor = divisor;
+		if(fake_ms > 0.0)
+			return true;
+		return usingApple() ? true : rife.setFlowDivisor(divisor);
+	}
+
+	void setProtectStatic(bool on)
+	{
+		rife_config.protect_static = on;
+		if(fake_ms <= 0.0 && !usingApple())
+			rife.setProtectStatic(on);
+	}
+
+	void setDampFlicker(bool on)
+	{
+		rife_config.damp_flicker = on;
+		if(fake_ms <= 0.0 && !usingApple())
+			rife.setDampFlicker(on);
 	}
 
 	bool push(const robzfg::Nv12View &view, const robzfg::ColorInfo &color, std::string *error)
 	{
-		if(fake_ms <= 0.0)
-			return rife.push(view, color, error);
-		fake_frames = std::min(2, fake_frames + 1);
-		fake_estimated = false;
-		return true;
+		if(fake_ms > 0.0)
+		{
+			fake_frames = std::min(2, fake_frames + 1);
+			fake_estimated = false;
+			return true;
+		}
+#ifdef __APPLE__
+		if(use_apple)
+		{
+			// Apple's engine takes 8-bit limited-range SDR NV12 only.
+			const bool apple_format = view.sample_bytes == 1 && !color.pq && !color.full_range;
+			if(apple_format)
+			{
+				std::string apple_error;
+				if(apple->push(view, color, &apple_error))
+				{
+					rememberPicture(view, color);
+					return true;
+				}
+				qCWarning(robzFrameGen).noquote() << "Apple frame interpolation push failed, switching to RIFE:"
+					<< QString::fromStdString(apple_error);
+			}
+			if(!switchToRife(error))
+				return false;
+		}
+#endif
+		return rife.push(view, color, error);
 	}
 
-	bool ready() const { return fake_ms > 0.0 ? fake_frames >= 2 : rife.ready(); }
+	bool ready() const
+	{
+		if(fake_ms > 0.0)
+			return fake_frames >= 2;
+#ifdef __APPLE__
+		if(use_apple)
+			return apple->ready();
+#endif
+		return rife.ready();
+	}
 
 	void forgetFrames()
 	{
 		if(fake_ms > 0.0)
+		{
 			fake_frames = 0;
-		else
-			rife.reset();
+			return;
+		}
+#ifdef __APPLE__
+		if(use_apple)
+		{
+			apple->reset();
+			hist_count = 0;
+			return;
+		}
+#endif
+		rife.reset();
 	}
 
 	// `newest`: the real frame the pair ends with (what the stand-in hands back).
@@ -336,7 +536,13 @@ struct FrameGenStage::Engine
 		float field_time = 0.5f)
 	{
 		if(fake_ms <= 0.0)
+		{
+#ifdef __APPLE__
+			if(use_apple)
+				return apple->interpolate(t, out, timing, error, field_time);
+#endif
 			return rife.interpolate(t, out, timing, error, field_time);
+		}
 
 		const auto start = std::chrono::steady_clock::now();
 		double cost_ms = fake_ms * (fake_divisor <= 1 ? 1.0 : (fake_divisor == 2 ? 0.4 : 0.25));
@@ -895,7 +1101,7 @@ void FrameGenStage::applyPendingSettings()
 #else
 			const int actual = divisor == 0 ? 2 : divisor;
 #endif
-			if(engine->rife.setFlowDivisor(actual))
+			if(engine->setFlowDivisor(actual))
 			{
 				engine->divisor = actual;
 				health_divisor.store(actual);
@@ -919,8 +1125,12 @@ void FrameGenStage::applyPendingSettings()
 			config.target_fps = static_cast<unsigned int>(fps);
 			live_target_fps.store(config.target_fps);
 			if(engine)
-				engine->timeline.reset(1000000.0 / (config.stream_fps > 0 ? (double)config.stream_fps : 60.0),
-					static_cast<unsigned int>(fps), MAX_INTERMEDIATES);
+			{
+				// Keep the stream clock and the learnt cadence of the source: resetting them
+				// here made source_slots fall back to 1 and the stream pass through at 30 fps.
+				engine->timeline.retuneTarget(static_cast<unsigned int>(fps), MAX_INTERMEDIATES);
+				engine->clock_jumps_seen = engine->timeline.streamClock().jumps();
+			}
 			qCInfo(robzFrameGen).noquote() << QString::asprintf("Target frame rate changed live to %d fps", fps);
 		}
 	}
@@ -938,7 +1148,7 @@ void FrameGenStage::applyPendingSettings()
 		requested_protect_static.store(-1, std::memory_order_release);
 		config.protect_static = protect != 0;
 		if(engine && engine->ok)
-			engine->rife.setProtectStatic(config.protect_static);
+			engine->setProtectStatic(config.protect_static);
 	}
 
 	const int damp = requested_damp_flicker.load(std::memory_order_acquire);
@@ -947,7 +1157,7 @@ void FrameGenStage::applyPendingSettings()
 		requested_damp_flicker.store(-1, std::memory_order_release);
 		config.damp_flicker = damp != 0;
 		if(engine && engine->ok)
-			engine->rife.setDampFlicker(config.damp_flicker);
+			engine->setDampFlicker(config.damp_flicker);
 	}
 
 	const int enabled = requested_enabled.load(std::memory_order_acquire);
@@ -1033,7 +1243,7 @@ void FrameGenStage::applyPendingSettings()
 			// generated frame is not estimated across the resolution change.
 			if(engine && engine->ok)
 			{
-				engine->rife.reset();
+				engine->forgetFrames();
 				engine->timeline.forgetPrevious();
 			}
 			qCInfo(robzFrameGen).noquote() << QString::asprintf(
@@ -1052,6 +1262,7 @@ void FrameGenStage::workerMain()
 	carried_frames_lost = 0;
 	engine->timeline.reset(1000000.0 / (config.stream_fps > 0 ? (double)config.stream_fps : 60.0),
 		config.target_fps >= 100 ? 120u : 60u, MAX_INTERMEDIATES);
+	engine->clock_jumps_seen = 0;
 	engine->timeline.setDipSmoothing(config.smooth_dips);
 	engine->openTrace();
 	stats_window_start_us = chiaki_time_now_monotonic_us();
@@ -1084,9 +1295,14 @@ void FrameGenStage::workerMain()
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
 		if(engine->ok)
 		{
-			qCInfo(robzFrameGen).nospace() << "Frame generation ready on " << QString::fromStdString(engine->gpuName())
-				<< " in " << qRound(ms) << " ms (model " << config.model_dir << ", flow divisor " << rife_config.flow_divisor
-				<< ", target " << config.target_fps << " fps)";
+			if(engine->usingApple())
+				qCInfo(robzFrameGen).nospace() << "Frame generation ready on " << QString::fromStdString(engine->gpuName())
+					<< " in " << qRound(ms) << " ms (Apple VideoToolbox low-latency interpolation, target "
+					<< config.target_fps << " fps)";
+			else
+				qCInfo(robzFrameGen).nospace() << "Frame generation ready on " << QString::fromStdString(engine->gpuName())
+					<< " in " << qRound(ms) << " ms (model " << config.model_dir << ", flow divisor " << rife_config.flow_divisor
+					<< ", target " << config.target_fps << " fps)";
 			// A fall back to the slower backend costs about twice the time per frame, which at
 			// 30 -> 60 no longer fits; say so instead of leaving it to be guessed from a frame
 			// rate that stays at 30.
@@ -1145,11 +1361,10 @@ void FrameGenStage::workerMain()
 		engine->frame_slot = engine->timeline.observe(item.arrival_us, engine->frame_advance);
 		engine->frame_error_us = engine->timeline.streamClock().lastError();
 		const unsigned int clock_jumps = engine->timeline.streamClock().jumps();
-		if(clock_jumps != engine->clock_jumps_seen)
-		{
+		if(clock_jumps >= engine->clock_jumps_seen)
 			health_clock_jumps.fetch_add(clock_jumps - engine->clock_jumps_seen);
-			engine->clock_jumps_seen = clock_jumps;
-		}
+		// If the clock was restarted, its counter began again from zero: never let the delta wrap.
+		engine->clock_jumps_seen = clock_jumps;
 
 		if(overloaded)
 		{
@@ -1162,7 +1377,7 @@ void FrameGenStage::workerMain()
 				{
 					const int prev_div = engine->divisor;
 					const int next_div = prev_div + 1;
-					if(engine->rife.setFlowDivisor(next_div))
+					if(!engine->usingApple() && engine->setFlowDivisor(next_div))
 					{
 						qCInfo(robzFrameGen).nospace() << "Auto-Scale (overload): stepping flow_divisor "
 							<< prev_div << " -> " << next_div;
@@ -1411,6 +1626,11 @@ void FrameGenStage::process(Item &item)
 				engine->lock_phase_known = true;
 		}
 	}
+	// Keep the reference at the previous stream frame, repeats included, so the measured
+	// difference is always frame to frame. Updating the reference only on accepted new
+	// pictures let one dropped picture make the next ones compare against a stale frame,
+	// accumulating change and inflating the motion level into bursts of over-dropping.
+	engine->dedup.accept(view);
 	if(repeat)
 	{
 		// a repeat of the frame we already have: the console had nothing new to send
@@ -1420,7 +1640,6 @@ void FrameGenStage::process(Item &item)
 		av_frame_free(&item.frame.frame);
 		return;
 	}
-	engine->dedup.accept(view);
 	stats_unique.fetch_add(1);
 
 	if(config.test_mode)
@@ -1461,7 +1680,7 @@ void FrameGenStage::process(Item &item)
 			sr_out.uv = sr_frame->data[1];
 			sr_out.uv_stride = sr_frame->linesize[1];
 			std::string sr_error;
-			if(engine->superres.process(view, sr_out, nullptr, &sr_error))
+			if(engine->superres.process(view, sr_out, colorInfoOf(frame), nullptr, &sr_error))
 			{
 				gen_w = sr_out.width;
 				gen_h = sr_out.height;
@@ -1653,7 +1872,7 @@ void FrameGenStage::process(Item &item)
 		}
 
 		robzfg::InterpolateTiming timing;
-		if(!engine->interpolate(t, view, out, &timing, &error))
+		if(!engine->interpolate(t, gen_view, out, &timing, &error))
 		{
 			qCWarning(robzFrameGen) << "Frame generation failed:" << QString::fromStdString(error);
 			av_frame_free(&mid);
@@ -1832,10 +2051,10 @@ void FrameGenStage::reviewFit(double limit_us)
 	// detail down (1 -> 2 -> 3 -> 4) so 60/120 FPS stays locked. The chosen level is only
 	// ever made cheaper, never restored mid-stream, so a level at the edge does not flicker.
 	const bool auto_scale = config.auto_scale || config.flow_divisor == 0;
-	if(auto_scale && too_heavy && engine->divisor < 4)
+	if(!engine->usingApple() && auto_scale && too_heavy && engine->divisor < 4)
 	{
 		const int next = engine->divisor + 1;
-		if(engine->rife.setFlowDivisor(next))
+		if(engine->setFlowDivisor(next))
 		{
 			qCInfo(robzFrameGen).noquote() << QString::asprintf(
 				"Auto-Scale: motion detail %s is more than this GPU keeps up with (frames ready %.1f ms after the real frame, %.1f ms fits), stepping flow divisor %d -> %d",

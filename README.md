@@ -572,7 +572,7 @@ It is free and open source (AGPL-3.0). It is not an official product: it has no 
 
 ## For developers
 
-- The frame generation core is in the `robzfg/` folder: the RIFE v4.6 and v4.25-lite models, running with native Apple **Metal + `MPSGraph`** on macOS (`ROBZFG_USE_VULKAN=1` selects the Vulkan/MoltenVK fallback) and [ncnn](https://github.com/Tencent/ncnn) + Vulkan on Windows/Linux. Speed and quality are measured with `robzfg-lab`, and unit tests run with `chiaki-unit`.
+- The frame generation core is in the `robzfg/` folder: on macOS 26+ it uses Apple's VideoToolbox low-latency frame interpolation (`VTLowLatencyFrameInterpolation`, with luma detail restoration and band tiling; `ROBZPLAY_FRAMEGEN_BACKEND=rife` forces the old path) and falls back to the RIFE v4.6 / v4.25-lite models on native Apple **Metal + `MPSGraph`** (`ROBZFG_USE_VULKAN=1` selects the Vulkan/MoltenVK fallback). On Windows/Linux RIFE runs with [ncnn](https://github.com/Tencent/ncnn) + Vulkan. Speed and quality are measured with `robzfg-lab`, and unit tests run with `chiaki-unit`. Measurements on an M1 are in [`doc/apple-videotoolbox-framegen.md`](doc/apple-videotoolbox-framegen.md).
 - The interface is Qt 6 / QML (`gui/src/qml`). The translations are in one file: `gui/res/i18n/tr.json`. `python gui/tools/i18n_extract.py` lists missing translations.
 - To see the interface without a console, use the `ROBZPLAY_UI_PREVIEW` environment variable (`stream-loading`, `stream-menu`, `home-empty`); to try things without touching your settings, `ROBZPLAY_SETTINGS_ORG`.
 - To test frame generation on the PC without a PS5: `ROBZPLAY_FRAMEGEN_SELFTEST=1`.

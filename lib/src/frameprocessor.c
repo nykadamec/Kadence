@@ -131,18 +131,35 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_frame_processor_alloc_frame(ChiakiFrameProc
 	if(frame_processor->unit_slots_size > SIZE_MAX / frame_processor->buf_stride_per_unit)
 		return CHIAKI_ERR_OVERFLOW;
 	size_t frame_buf_size_required = frame_processor->unit_slots_size * frame_processor->buf_stride_per_unit;
-	if(frame_processor->frame_buf_size < frame_buf_size_required)
+	// The size also covers the padding the video callback contract promises, so padding
+	// bytes are never left with the zero fill of a previous, larger buffer.
+	size_t buf_size_required = frame_buf_size_required + CHIAKI_VIDEO_BUFFER_PADDING_SIZE;
+	bool buf_reallocated = frame_processor->frame_buf_size < buf_size_required;
+	if(buf_reallocated)
 	{
 		free(frame_processor->frame_buf);
-		frame_processor->frame_buf = malloc(frame_buf_size_required + CHIAKI_VIDEO_BUFFER_PADDING_SIZE);
+		frame_processor->frame_buf = calloc(1, buf_size_required);
 		if(!frame_processor->frame_buf)
 		{
 			frame_processor->frame_buf_size = 0;
 			return CHIAKI_ERR_MEMORY;
 		}
-		frame_processor->frame_buf_size = frame_buf_size_required;
+		frame_processor->frame_buf_size = buf_size_required;
 	}
-	memset(frame_processor->frame_buf, 0, frame_buf_size_required + CHIAKI_VIDEO_BUFFER_PADDING_SIZE);
+	// Do not zero the whole buffer on every frame: at 1080p that is several MB per frame
+	// for bytes that are about to be overwritten. Only the units still missing after FEC
+	// need deterministic contents (and only a freshly allocated buffer needs a full fill).
+	if(buf_reallocated)
+		memset(frame_processor->frame_buf, 0, frame_processor->frame_buf_size);
+	else
+	{
+		for(size_t i=0; i<frame_processor->unit_slots_size; i++)
+		{
+			if(frame_processor->unit_slots[i].data_size)
+				continue;
+			memset(frame_processor->frame_buf + i * frame_processor->buf_stride_per_unit, 0, frame_processor->buf_stride_per_unit);
+		}
+	}
 
 	return CHIAKI_ERR_SUCCESS;
 }

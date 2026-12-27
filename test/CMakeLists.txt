@@ -23,6 +23,10 @@ set(CHIAKI_UNIT_SOURCES
 				test_log.c
 				test_log.h
 				bitstream.c
+				streamconnection.c
+				congestioncontrol.c
+				videoreceiver.c
+				frameprocessor.c
 				regist.c)
 
 if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
@@ -40,4 +44,12 @@ target_link_libraries(chiaki-unit chiaki-lib munit)
 
 if(CHIAKI_ENABLE_FFMPEG_DECODER)
 	target_link_libraries(chiaki-unit FFMPEG::avcodec FFMPEG::avutil)
+endif()
+
+if(CHIAKI_ENABLE_GUI)
+	find_package(Qt6 REQUIRED COMPONENTS Core)
+	add_executable(chiaki-psnhostmatch psnhostmatch.cpp)
+	target_include_directories(chiaki-psnhostmatch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../gui/include")
+	target_link_libraries(chiaki-psnhostmatch PRIVATE Qt6::Core)
+	add_test(NAME psnhostmatch COMMAND chiaki-psnhostmatch)
 endif()

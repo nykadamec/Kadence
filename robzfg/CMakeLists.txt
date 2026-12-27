@@ -41,9 +41,11 @@ add_library(robzfg STATIC
 	src/warp_layer.cpp)
 if(APPLE)
 	target_sources(robzfg PRIVATE
+		include/robzfg/apple_interpolator.h
+		src/apple_interpolator.mm
 		src/rife_metal.h
 		src/rife_metal.mm)
-	set_source_files_properties(src/rife_metal.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+	set_source_files_properties(src/rife_metal.mm src/apple_interpolator.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 endif()
 target_compile_features(robzfg PUBLIC cxx_std_17)
 target_include_directories(robzfg
@@ -53,9 +55,12 @@ target_link_libraries(robzfg PUBLIC ncnn)
 if(APPLE)
 	target_link_libraries(robzfg PUBLIC
 		"-framework Foundation"
+		"-framework CoreMedia"
+		"-framework CoreVideo"
 		"-framework Metal"
 		"-framework MetalPerformanceShaders"
-		"-framework MetalPerformanceShadersGraph")
+		"-framework MetalPerformanceShadersGraph"
+		"-framework VideoToolbox")
 endif()
 
 if(ROBZFG_BUILD_LAB)

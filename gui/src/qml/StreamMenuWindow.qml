@@ -126,6 +126,7 @@ Window {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 18
+            menuOpen: streamMenuWindow.open
             onCloseRequested: streamMenuWindow.closeRequested()
             onDisplaySettingsRequested: streamMenuWindow.displaySettingsRequested()
             onTranslationSettingsRequested: streamMenuWindow.translationSettingsRequested()

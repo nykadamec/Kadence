@@ -172,6 +172,9 @@ public:
     Q_INVOKABLE void setVibranceLevel(int level) { vibrance_level.storeRelease(qBound(0, level, 2)); }
     // Quick debanding toggle
     Q_INVOKABLE void setDebandQuickEnabled(bool enabled) { deband_quick_enabled.storeRelease(enabled ? 1 : 0); }
+    // Internal render resolution cap for HiDPI/Retina displays: longest side in pixels,
+    // 0 = full native window pixel size. Live: resizes the swapchain and overlay target.
+    Q_INVOKABLE void setRenderMaxDimension(int pixels);
     // Colour look (C5): loads a .cube 3D LUT for the picture; an empty path turns it off.
     // The setting is stored, so it comes back with the next start.
     Q_INVOKABLE void setColorLut(const QString &path);
@@ -273,6 +276,8 @@ private:
     void scheduleRenderIfBacklog(UpdateRequestReason reason = UpdateRequestReason::PendingFrame);
     void handleBufferedPlaybackWake(qint64 timer_fire_us);
     void completeStartupVideoVisibility(quint64 generation);
+    // Shows the pointer while an overlay owns the mouse and hides it during play.
+    void refreshStreamCursor(bool force = false);
     bool throttleFramePresentation(double interval_s);
     void handleDeferredPresentWake(qint64 timer_fire_us);
     bool enqueueDeferredSwap(qint64 submit_begin_us,
@@ -298,6 +303,11 @@ private:
     void createSwapchain();
     void destroySwapchain();
     void resizeSwapchain();
+    // Intermediate render target for the capped streamed picture (Max Render Resolution).
+    // Created on the render thread at the capped size; the swapchain and the Qt Quick
+    // overlay target always stay at the full window size, so the cap never touches the app.
+    bool ensureVideoCapTexture(const QSize &size);
+    void destroyVideoCapTexture();
     void updateSwapchain();
     // ROBZPLAY_RENDER_SELFTEST: benchmark draw cost per scaler/hook configuration
     void runRenderSelfTest();
@@ -387,6 +397,7 @@ private:
     bool keep_video = false;
     RenderBackend render_backend = RenderBackend::Vulkan;
     int grab_input = 0;
+    int stream_cursor_hidden = -1;
     int dropped_frames = 0;
     bool is_window_adjustable = false;
     bool is_stream_window_adjustable = false;
@@ -502,6 +513,10 @@ private:
     DeferredSwapThread *deferred_swap_thread = {};
     VkFormat quick_vk_format = VK_FORMAT_UNDEFINED;
     pl_tex quick_tex = {};
+    // Capped intermediate target for the streamed picture only (see ensureVideoCapTexture).
+    pl_tex video_cap_tex = {};
+    QSize video_cap_size;
+    pl_fmt video_cap_format = nullptr;
     QOpenGLFramebufferObject *quick_fbo = {};
     VkSemaphore quick_sem = VK_NULL_HANDLE;
     uint64_t quick_sem_value = 0;
@@ -545,6 +560,11 @@ private:
     // streams to an SDR monitor readable.
     struct pl_custom_lut *color_lut = nullptr;
     struct pl_color_map_params hdr_color_map_params = {};
+    // First-class picture adjustments (brightness/contrast/saturation/gamma) applied on every
+    // preset. Filled per-frame in render() from the settings; only handed to libplacebo when at
+    // least one value is non-neutral, so the Custom-preset placebo color adjustment keeps working
+    // while these sit at their defaults.
+    struct pl_color_adjustment image_color_adjustment = { PL_COLOR_ADJUSTMENT_NEUTRAL };
     const struct pl_hook *fsr_hook = nullptr;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;
     const struct pl_hook *fsrcnnx_hook_16 = nullptr;
@@ -552,6 +572,7 @@ private:
     const struct pl_hook *cas_hooks[3] = {nullptr, nullptr, nullptr};
     const struct pl_hook *vibrance_hooks[2] = {nullptr, nullptr};
     QAtomicInteger<int> sharpen_level = 0;
+    QAtomicInteger<int> render_max_dimension = 0;
     QAtomicInteger<int> picture_enhance_mode = 0;
     QAtomicInteger<int> vibrance_level = 0;
     QAtomicInteger<int> deband_quick_enabled = 0;

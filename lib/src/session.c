@@ -16,6 +16,8 @@
 
 #ifdef _WIN32
 #include <winsock2.h>
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib")
 #define strcasecmp _stricmp
 #else
 #include <unistd.h>
@@ -33,6 +35,7 @@
 #define SESSION_EXPECT_CTRL_START_MS    10000
 
 static void *session_thread_func(void *arg);
+static void chiaki_session_release_timer_resolution(ChiakiSession *session);
 static void regist_cb(ChiakiRegistEvent *event, void *user);
 static ChiakiErrorCode session_thread_request_session(ChiakiSession *session, ChiakiTarget *target_out);
 
@@ -304,9 +307,21 @@ CHIAKI_EXPORT void chiaki_session_fini(ChiakiSession *session)
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_start(ChiakiSession *session)
 {
+#if defined(_WIN32)
+	// Raise the timer resolution for the duration of the session. The transport waits on
+	// sub-millisecond deadlines (Takion timeouts are 16 ms, feedback is paced even tighter)
+	// and Windows rounds those down to the 15.6 ms default, which shows up as stutter and
+	// audio gaps. Windows cannot nest timeBeginPeriod, so rolling ours back always restores
+	// the 1 ms default; the GUI and the audio backend re-apply theirs on top if they need it.
+	timeBeginPeriod(1);
+	session->time_period_raised = true;
+#endif
 	ChiakiErrorCode err = chiaki_thread_create(&session->session_thread, session_thread_func, session);
 	if(err != CHIAKI_ERR_SUCCESS)
+	{
+		chiaki_session_release_timer_resolution(session);
 		return err;
+	}
 	chiaki_thread_set_name(&session->session_thread, "Chiaki Session");
 	return err;
 }
@@ -328,7 +343,22 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session)
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_join(ChiakiSession *session)
 {
-	return chiaki_thread_join(&session->session_thread, NULL);
+	ChiakiErrorCode err = chiaki_thread_join(&session->session_thread, NULL);
+	chiaki_session_release_timer_resolution(session);
+	return err;
+}
+
+static void chiaki_session_release_timer_resolution(ChiakiSession *session)
+{
+#if defined(_WIN32)
+	if(session->time_period_raised)
+	{
+		timeEndPeriod(1);
+		session->time_period_raised = false;
+	}
+#else
+	(void)session;
+#endif
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_request_idr(ChiakiSession *session)
@@ -480,7 +510,8 @@ static void *session_thread_func(void *arg)
 		if(!session->rudp)
 		{
 			CHIAKI_LOGE(session->log, "Initializing rudp failed");
-			CHECK_STOP(quit);
+			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+			QUIT(quit);
 		}
 	}
 	// PSN Connection
@@ -503,6 +534,18 @@ static void *session_thread_func(void *arg)
 		chiaki_regist_stop(&regist);
 		chiaki_regist_fini(&regist);
 		CHECK_STOP(quit);
+		static const uint8_t unset_mac[6] = { 0 };
+		if(memcmp(session->expected_server_mac, unset_mac, sizeof(unset_mac)) != 0)
+		{
+			if(!session->psn_regist_succeeded ||
+				memcmp(session->expected_server_mac, session->psn_server_mac, sizeof(session->psn_server_mac)) != 0)
+			{
+				CHIAKI_LOGE(session->log, "PSN console identity mismatch, refusing to stream");
+				session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+				QUIT(quit);
+			}
+			CHIAKI_LOGI(session->log, "PS5 registration verified");
+		}
 	}
 	if(session->auto_regist)
 	{
@@ -881,9 +924,16 @@ static ChiakiErrorCode session_thread_request_session(ChiakiSession *session, Ch
 			}
 			else if(err != CHIAKI_ERR_SUCCESS)
 			{
-				CHIAKI_LOGE(session->log, "Session request connect failed: %s", chiaki_error_string(err));
+				CHIAKI_LOGE(session->log, "Session request connect failed: %s (%s:%d)",
+							chiaki_error_string(err), session->connect_info.hostname, SESSION_PORT);
 				if(err == CHIAKI_ERR_CONNECTION_REFUSED)
 					session->quit_reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED;
+				else if(err == CHIAKI_ERR_PERMISSION_DENIED)
+				{
+					session->quit_reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN;
+					free(session->quit_reason_str);
+					session->quit_reason_str = strdup("Local Network access was denied by the OS (EPERM); allow Kadence in System Settings > Privacy & Security > Local Network");
+				}
 				else
 					session->quit_reason = CHIAKI_QUIT_REASON_NONE;
 				if(!CHIAKI_SOCKET_IS_INVALID(session_sock))
@@ -1136,7 +1186,8 @@ static void regist_cb(ChiakiRegistEvent *event, void *user)
 	switch(event->type)
 	{
 		case CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS:
-			CHIAKI_LOGI(session->log, "%s successfully registered for Remote Play", event->registered_host->server_nickname);
+			memcpy(session->psn_server_mac, event->registered_host->server_mac, sizeof(session->psn_server_mac));
+			CHIAKI_LOGI(session->log, "Console successfully registered for Remote Play");
 			if(session->auto_regist)
 			{
 				ChiakiEvent event_auto_regist = { 0 };

@@ -18,6 +18,12 @@ extern MunitTest tests_regist[];
 extern MunitTest tests_aia[];
 #endif
 extern MunitTest tests_bitstream[];
+extern MunitTest tests_congestion_control[];
+extern MunitTest tests_video_receiver[];
+extern MunitTest tests_frame_processor[];
+#ifndef _WIN32
+extern MunitTest tests_stream_connection[];
+#endif
 #if CHIAKI_LIB_ENABLE_FFMPEG_DECODER
 extern MunitTest tests_ffmpegdecoder[];
 #endif
@@ -112,6 +118,36 @@ static MunitSuite suites[] = {
 	{
 		"/bitstream",
 		tests_bitstream,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+#ifndef _WIN32
+	{
+		"/stream_connection",
+		tests_stream_connection,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+#endif
+	{
+		"/congestion_control",
+		tests_congestion_control,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/video_receiver",
+		tests_video_receiver,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/frame_processor",
+		tests_frame_processor,
 		NULL,
 		1,
 		MUNIT_SUITE_OPTION_NONE

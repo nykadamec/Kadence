@@ -61,14 +61,15 @@ public:
 	DuplicateDetector();
 	explicit DuplicateDetector(const Config &config);
 
-	// Compares `frame` with the reference (the last frame accepted as new).
+	// Compares `frame` with the reference (the previous stream frame, repeats included).
 	FrameDifference measure(const Nv12View &frame) const;
 
 	// Decides whether a measured frame repeats the reference and updates the motion level.
 	// Call exactly once per incoming frame, in order.
 	bool classify(const FrameDifference &diff);
 
-	// Stores `frame` as the new reference. Call for every frame classify() found to be new.
+	// Stores `frame` as the new reference. Call for every incoming frame, repeats included,
+	// right after classify(), so the next frame is always compared with the one before it.
 	void accept(const Nv12View &frame);
 
 	void reset();
@@ -84,7 +85,7 @@ private:
 	int ref_step = 0;
 	int samples_w = 0;
 	int samples_h = 0;
-	std::vector<uint8_t> reference; // sub-sampled luma of the last accepted frame
+	std::vector<uint8_t> reference; // sub-sampled luma of the previous stream frame
 	double motion_level = 0.0;
 };
 

@@ -693,7 +693,7 @@ int real_main(int argc, char *argv[])
 		QFontDatabase::addApplicationFont(QString::fromLatin1(font));
 
 #ifdef Q_OS_MACOS
-	QGuiApplication::setWindowIcon(QIcon(":/icons/robzplay-appicon.svg"));
+	QGuiApplication::setWindowIcon(QIcon(":/icons/kadence-appicon.svg"));
 #else
 	{
 		// Kadence: the small sizes (title bar, taskbar) use the simpler drawing of the icon

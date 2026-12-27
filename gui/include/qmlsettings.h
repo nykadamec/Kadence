@@ -35,9 +35,14 @@ class QmlSettings : public QObject
     Q_PROPERTY(bool frameGenEnabled READ frameGenEnabled WRITE setFrameGenEnabled NOTIFY frameGenEnabledChanged)
     Q_PROPERTY(bool showFpsCounter READ showFpsCounter WRITE setShowFpsCounter NOTIFY showFpsCounterChanged)
     Q_PROPERTY(int sharpening READ sharpening WRITE setSharpening NOTIFY sharpeningChanged)
+    Q_PROPERTY(int renderMaxDimension READ renderMaxDimension WRITE setRenderMaxDimension NOTIFY renderMaxDimensionChanged)
     Q_PROPERTY(int pictureEnhanceMode READ pictureEnhanceMode WRITE setPictureEnhanceMode NOTIFY pictureEnhanceModeChanged)
     Q_PROPERTY(int vibranceLevel READ vibranceLevel WRITE setVibranceLevel NOTIFY vibranceLevelChanged)
     Q_PROPERTY(bool debandQuickEnabled READ debandQuickEnabled WRITE setDebandQuickEnabled NOTIFY debandQuickEnabledChanged)
+    Q_PROPERTY(float imageBrightness READ imageBrightness WRITE setImageBrightness NOTIFY imageBrightnessChanged)
+    Q_PROPERTY(float imageContrast READ imageContrast WRITE setImageContrast NOTIFY imageContrastChanged)
+    Q_PROPERTY(float imageSaturation READ imageSaturation WRITE setImageSaturation NOTIFY imageSaturationChanged)
+    Q_PROPERTY(float imageGamma READ imageGamma WRITE setImageGamma NOTIFY imageGammaChanged)
     Q_PROPERTY(int superResolution READ superResolution WRITE setSuperResolution NOTIFY superResolutionChanged)
     Q_PROPERTY(QString superResModel READ superResModel WRITE setSuperResModel NOTIFY superResModelChanged)
     Q_PROPERTY(bool macAwdlGuardEnabled READ macAwdlGuardEnabled WRITE setMacAwdlGuardEnabled NOTIFY macAwdlGuardEnabledChanged)
@@ -238,12 +243,22 @@ public:
     void setShowFpsCounter(bool enabled);
     int sharpening() const;
     void setSharpening(int level);
+    int renderMaxDimension() const;
+    void setRenderMaxDimension(int pixels);
     int pictureEnhanceMode() const;
     void setPictureEnhanceMode(int mode);
     int vibranceLevel() const;
     void setVibranceLevel(int level);
     bool debandQuickEnabled() const;
     void setDebandQuickEnabled(bool enabled);
+    float imageBrightness() const;
+    void setImageBrightness(float brightness);
+    float imageContrast() const;
+    void setImageContrast(float contrast);
+    float imageSaturation() const;
+    void setImageSaturation(float saturation);
+    float imageGamma() const;
+    void setImageGamma(float gamma);
     int superResolution() const;
     QString superResModel() const;
     void setSuperResModel(const QString &model);
@@ -820,9 +835,14 @@ signals:
     void frameGenEnabledChanged();
     void showFpsCounterChanged();
     void sharpeningChanged();
+    void renderMaxDimensionChanged();
     void pictureEnhanceModeChanged();
     void vibranceLevelChanged();
     void debandQuickEnabledChanged();
+    void imageBrightnessChanged();
+    void imageContrastChanged();
+    void imageSaturationChanged();
+    void imageGammaChanged();
     void superResolutionChanged();
     void superResModelChanged();
     void macAwdlGuardEnabledChanged();

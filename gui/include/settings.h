@@ -505,6 +505,27 @@ class Settings : public QObject
 		// it costs a multi-iteration full-screen pass; enable for banding-heavy streams.
 		bool GetDebandQuickEnabled() const         { return settings.value("settings/deband_quick_enabled", false).toBool(); }
 		void SetDebandQuickEnabled(bool enabled)   { settings.setValue("settings/deband_quick_enabled", enabled); }
+		// First-class picture adjustments applied on every preset through libplacebo's
+		// color_adjustment (the Custom-preset placebo sliders only affect the Custom preset).
+		// Neutral defaults: brightness 0, contrast/saturation/gamma 1. While all four are
+		// neutral the renderer leaves color_adjustment untouched, so the Custom placebo
+		// adjustment keeps working; moving any slider here takes over.
+		float GetImageBrightness() const           { return qBound(-1.0f, settings.value("settings/image_brightness", 0.0).toFloat(), 1.0f); }
+		void SetImageBrightness(float value)       { settings.setValue("settings/image_brightness", value); }
+		float GetImageContrast() const             { return qBound(0.0f, settings.value("settings/image_contrast", 1.0).toFloat(), 2.0f); }
+		void SetImageContrast(float value)         { settings.setValue("settings/image_contrast", value); }
+		float GetImageSaturation() const           { return qBound(0.0f, settings.value("settings/image_saturation", 1.0).toFloat(), 2.0f); }
+		void SetImageSaturation(float value)       { settings.setValue("settings/image_saturation", value); }
+		float GetImageGamma() const                { return qBound(0.25f, settings.value("settings/image_gamma", 1.0).toFloat(), 4.0f); }
+		void SetImageGamma(float value)            { settings.setValue("settings/image_gamma", value); }
+		// Maximum render resolution of the streamed picture only: the longest side of the
+		// intermediate video render target in pixels. 0 = full native window pixel size.
+		// Lower values (e.g. 1920, 1600, 1280) render the streamed picture smaller and
+		// upscale it to the window, cutting the GPU cost of the video passes on a
+		// 2560x1600 Retina display. The swapchain, the menus/settings and the whole app
+		// UI always render at the full window size -- the cap never applies to them.
+		int GetRenderMaxDimension() const          { return qBound(0, settings.value("settings/render_max_dimension", 0).toInt(), 8192); }
+		void SetRenderMaxDimension(int pixels)     { settings.setValue("settings/render_max_dimension", qBound(0, pixels, 8192)); }
 		// macOS AWDL / AirDrop Stutter Guard
 		bool GetMacAwdlGuardEnabled() const        { return settings.value("settings/mac_awdl_guard", false).toBool(); }
 		void SetMacAwdlGuardEnabled(bool enabled)  { settings.setValue("settings/mac_awdl_guard", enabled); }

@@ -121,6 +121,9 @@ public:
 
 	// `target_fps`: 60 shows one picture per slot of a 60 fps stream, 120 two.
 	void reset(double stream_period_us, unsigned int target_fps, int max_generated);
+	// Changes the target frame rate without forgetting the stream's clock and cadence: only
+	// how many pictures fit into a slot changes, and the delay is worked out again.
+	void retuneTarget(unsigned int target_fps, int new_max_generated);
 
 	// Every frame of the stream, repeats included, in order (see StreamClock::observe).
 	int64_t observe(uint64_t arrival_us, int advance = 1) { return clock.observe(arrival_us, advance); }

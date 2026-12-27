@@ -819,6 +819,7 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 18
+                menuOpen: menuController.open
                 onCloseRequested: menuController.close()
                 onDisplaySettingsRequested: {
                     menuController.close();

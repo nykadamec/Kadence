@@ -44,7 +44,13 @@ const double MIN_READY_ALLOWANCE_US = 6000.0;
 // The delay follows what generating costs at the motion detail the user chose, as far as the
 // graphics card can keep that up at all: generating one pair has to be over, with room to
 // spare, before the next pair comes. That is this share of the time between two new pictures.
-const double MAX_READY_SHARE = 0.8;
+// It used to be 0.8 (26.7 ms of the 33.3 ms a 30 fps game leaves between its pictures), but
+// Apple's VideoToolbox interpolation at 1080p on an M1 is ready 24-26 ms after the real frame:
+// the estimate of what it needs (ready delay plus a 15 % margin) was cut off at the ceiling,
+// so once generation took a millisecond longer the timeline held every other generated
+// picture back and the output fell from 60 to ~43 fps. The ceiling only has to leave enough
+// of the interval for the next pair to start on time.
+const double MAX_READY_SHARE = 0.95;
 const double MIN_LATE_ALLOWANCE_US = 1500.0;
 const double MAX_LATE_ALLOWANCE_SLOTS = 1.25;
 // A generated picture expected to be ready this long after it is due is still shown.
@@ -142,6 +148,15 @@ void OutputTimeline::reset(double stream_period_us, unsigned int target_fps, int
 	dips.clear();
 }
 
+void OutputTimeline::retuneTarget(unsigned int target_fps, int new_max_generated)
+{
+	per_slot = std::max(1, (int)std::lround((double)target_fps * clock.period() / 1000000.0));
+	max_generated = std::max(0, new_max_generated);
+	// The delay depends on per_slot (120 fps needs less lead than 60): start it from what it
+	// should be for the new target at the next picture.
+	latency_valid = false;
+}
+
 void OutputTimeline::setDipSmoothing(bool on)
 {
 	smooth_dips = on;
@@ -207,9 +222,11 @@ OutputTimeline::Plan OutputTimeline::plan(uint64_t now_us, const Costs &costs, b
 	const bool counted = have_previous && result.spacing >= 1 && result.spacing <= MAX_SLOTS;
 	have_previous = true;
 	previous_slot = result.slot;
-	// The typical spacing is learnt from pairs something can be generated for: the odd
-	// refinement of a still screen says nothing about the frame rate of the game.
-	if(counted && may_generate)
+	// The typical spacing is learnt from every new picture, whether or not something can be
+	// generated across it: a faint or nearly still picture still says how the game is
+	// paced. Gating the learning on generation left slow, low-motion games stuck at one
+	// slot, passing through instead of generating.
+	if(counted)
 		noteSpacing(result.spacing);
 
 	if(!clock.valid() || sourceAtTarget())
@@ -286,6 +303,13 @@ OutputTimeline::Plan OutputTimeline::plan(uint64_t now_us, const Costs &costs, b
 		generated.due_us = (uint64_t)std::max(due, 0.0);
 		result.generated.push_back(generated);
 		ready_at += rest;
+	}
+	if(result.held > 0)
+	{
+		// Something was left out because the delay did not cover generating yet: let it grow
+		// quickly to what the GPU needs now instead of at a quarter of a millisecond a picture,
+		// which kept leaving every other picture out for as long as the cost stayed higher.
+		fast_slew_left = std::max(fast_slew_left, LATENCY_FAST_PICTURES);
 	}
 	if(result.held > 0 && !dip_mode)
 	{

@@ -29,6 +29,9 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 }
 
+#ifdef __APPLE__
+#include "robzfg/apple_interpolator.h"
+#endif
 #include "robzfg/dedup.h"
 #include "robzfg/rife_interpolator.h"
 
@@ -411,8 +414,120 @@ private:
 	FILE *pipe = nullptr;
 };
 
-bool initInterpolator(RifeInterpolator &rife, const std::map<std::string, std::string> &args)
+// Either frame interpolation engine behind one small interface, so bench/quality/convert can
+// run the same measurement on RIFE and on Apple's VideoToolbox interpolator.
+struct Interpolator
 {
+	RifeInterpolator rife;
+#ifdef __APPLE__
+	AppleInterpolator apple;
+#endif
+	bool use_apple = false;
+	std::string label = "RIFE";
+
+	bool push(const Nv12View &frame, const ColorInfo &color, std::string *error)
+	{
+#ifdef __APPLE__
+		if(use_apple)
+			return apple.push(frame, color, error);
+#endif
+		return rife.push(frame, color, error);
+	}
+	bool ready() const
+	{
+#ifdef __APPLE__
+		if(use_apple)
+			return apple.ready();
+#endif
+		return rife.ready();
+	}
+	bool interpolate(float t, const Nv12Mut &out, InterpolateTiming *timing, std::string *error, float field_time = -1.f)
+	{
+#ifdef __APPLE__
+		if(use_apple)
+			return apple.interpolate(t, out, timing, error, field_time);
+#endif
+		return rife.interpolate(t, out, timing, error, field_time);
+	}
+	void reset()
+	{
+#ifdef __APPLE__
+		if(use_apple)
+		{
+			apple.reset();
+			return;
+		}
+#endif
+		rife.reset();
+	}
+	std::string gpuName() const
+	{
+#ifdef __APPLE__
+		if(use_apple)
+			return apple.gpuName();
+#endif
+		return rife.gpuName();
+	}
+};
+
+bool initInterpolator(Interpolator &interp, const std::map<std::string, std::string> &args)
+{
+	const std::string engine = args.count("engine") ? args.at("engine") : "rife";
+	const auto start = std::chrono::steady_clock::now();
+	std::string error;
+#ifdef __APPLE__
+	if(engine == "apple" || engine == "vt" || engine == "auto")
+	{
+		AppleInterpolator::Config ac;
+		if(args.count("phases"))
+		{
+			std::string list = args.at("phases");
+			size_t pos = 0;
+			while(pos <= list.size())
+			{
+				const size_t comma = list.find(',', pos);
+				const std::string item = list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+				if(!item.empty())
+					ac.phases.push_back((float)atof(item.c_str()));
+				if(comma == std::string::npos)
+					break;
+				pos = comma + 1;
+			}
+		}
+		if(args.count("bandpixels"))
+			ac.band_pixel_limit = atoi(args.at("bandpixels").c_str());
+		if(args.count("sharpen"))
+			ac.sharpen = (float)atof(args.at("sharpen").c_str());
+		if(AppleInterpolator::supported() && interp.apple.init(ac, &error))
+		{
+			interp.use_apple = true;
+			interp.label = "Apple";
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			printf("engine  Apple VideoToolbox VTLowLatencyFrameInterpolation\n");
+			printf("phases ");
+			for(float p : ac.phases.empty() ? std::vector<float>{ 0.5f } : ac.phases)
+				printf("%.3f ", p);
+			printf("\n");
+			printf("gpu     %s\n", interp.apple.gpuName().c_str());
+			printf("init    %.0f ms\n", ms);
+			int mw = 0, mh = 0, mp = 0;
+			AppleInterpolator::sessionLimits(mw, mh, mp);
+			printf("limits  max dimension %d, max pixels %d\n", mw, mp);
+			return true;
+		}
+		if(engine != "auto")
+		{
+			fprintf(stderr, "Apple init failed: %s\n", error.c_str());
+			return false;
+		}
+	}
+#else
+	if(engine == "apple" || engine == "vt")
+	{
+		fprintf(stderr, "Apple engine is only available on macOS\n");
+		return false;
+	}
+#endif
 	RifeInterpolator::Config config;
 	auto model = args.find("model");
 	if(model == args.end())
@@ -431,17 +546,17 @@ bool initInterpolator(RifeInterpolator &rife, const std::map<std::string, std::s
 		config.protect_static = false;
 	if(args.count("bilinear"))
 		config.sharp_sampling = false;
-	std::string error;
-	const auto start = std::chrono::steady_clock::now();
-	if(!rife.init(config, &error))
+	if(!interp.rife.init(config, &error))
 	{
 		fprintf(stderr, "RIFE init failed: %s\n", error.c_str());
 		return false;
 	}
+	interp.use_apple = false;
+	interp.label = "RIFE";
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-	printf("model   %s\n", config.model_dir.c_str());
+	printf("engine  RIFE (%s)\n", config.model_dir.c_str());
 	printf("flowdiv %d (flow network runs at 1/%d of the picture size per axis)\n", config.flow_divisor, config.flow_divisor);
-	printf("gpu     %s\n", rife.gpuName().c_str());
+	printf("gpu     %s\n", interp.rife.gpuName().c_str());
 	printf("init    %.0f ms\n", ms);
 	return true;
 }
@@ -455,7 +570,7 @@ int runGpus()
 
 int runBench(const Clip &clip, const std::map<std::string, std::string> &args)
 {
-	RifeInterpolator rife;
+	Interpolator rife;
 	if(!initInterpolator(rife, args))
 		return 1;
 
@@ -493,7 +608,7 @@ int runBench(const Clip &clip, const std::map<std::string, std::string> &args)
 
 int runQuality(const Clip &clip, const std::map<std::string, std::string> &args)
 {
-	RifeInterpolator rife;
+	Interpolator rife;
 	if(!initInterpolator(rife, args))
 		return 1;
 
@@ -510,6 +625,7 @@ int runQuality(const Clip &clip, const std::map<std::string, std::string> &args)
 	Stats rife_psnr, blend_psnr, repeat_psnr;
 	Stats rife_roi_psnr, blend_roi_psnr, static_psnr, static_worst;
 	Stats detail_kept, blend_detail_kept;
+	std::vector<Stats> phase_psnr, phase_detail;
 	const std::vector<Region> regions = args.count("roi") ? parseRegions(args.at("roi")) : std::vector<Region>();
 	std::string error;
 	// --step N: every N-th frame is a source, the N - 1 frames in between are regenerated
@@ -517,6 +633,8 @@ int runQuality(const Clip &clip, const std::map<std::string, std::string> &args)
 	// --reuse 1: one motion estimate per pair (for the middle), as the live path does.
 	const size_t step = args.count("step") ? (size_t)std::max(2, atoi(args.at("step").c_str())) : 2;
 	const float field_time = args.count("reuse") ? 0.5f : -1.f;
+	phase_psnr.assign(step - 1, Stats());
+	phase_detail.assign(step - 1, Stats());
 	for(size_t i = 0; i + step < clip.frames.size(); i += step)
 	{
 		const Picture &a = clip.frames[i];
@@ -536,7 +654,10 @@ int runQuality(const Clip &clip, const std::map<std::string, std::string> &args)
 		for(size_t k = 1; k < step; k++)
 		{
 			const float t = (float)k / (float)step;
-			const Picture &truth = clip.frames[i + k];
+			size_t truth_index = k;
+			if(args.count("truthk"))
+				truth_index = (size_t)std::max(1, std::min((int)step - 1, atoi(args.at("truthk").c_str())));
+			const Picture &truth = clip.frames[i + truth_index];
 			if(!rife.interpolate(t, generated.mut(), nullptr, &error, field_time))
 			{
 				fprintf(stderr, "interpolation failed: %s\n", error.c_str());
@@ -545,12 +666,16 @@ int runQuality(const Clip &clip, const std::map<std::string, std::string> &args)
 			blended.allocate(w, h);
 			for(size_t n = 0; n < a.y.size(); n++)
 				blended.y[n] = (uint8_t)((1.f - t) * a.y[n] + t * b.y[n] + 0.5f);
-			rife_psnr.add(lumaPsnr(generated, truth));
+			const double generated_psnr = lumaPsnr(generated, truth);
+			rife_psnr.add(generated_psnr);
+			phase_psnr[k - 1].add(generated_psnr);
 			blend_psnr.add(lumaPsnr(blended, truth));
 			const double truth_detail = fineDetail(truth);
 			if(truth_detail > 0.0)
 			{
-				detail_kept.add(fineDetail(generated) / truth_detail);
+				const double kept = fineDetail(generated) / truth_detail;
+				detail_kept.add(kept);
+				phase_detail[k - 1].add(kept);
 				blend_detail_kept.add(fineDetail(blended) / truth_detail);
 			}
 			repeat_psnr.add(lumaPsnr(a, truth));
@@ -569,20 +694,27 @@ int runQuality(const Clip &clip, const std::map<std::string, std::string> &args)
 	writer.close();
 	printf("pairs   %zu\n", rife_psnr.values.size());
 	printf("luma PSNR against the real in-between frame (higher is better)\n");
-	printf("  generated (RIFE)      mean %.2f dB | median %.2f | worst %.2f\n", rife_psnr.mean(), rife_psnr.percentile(0.5), rife_psnr.percentile(0.0));
+	printf("  generated (%-5s)    mean %.2f dB | median %.2f | worst %.2f\n", rife.label.c_str(), rife_psnr.mean(), rife_psnr.percentile(0.5), rife_psnr.percentile(0.0));
 	printf("  blend of neighbours   mean %.2f dB | median %.2f | worst %.2f\n", blend_psnr.mean(), blend_psnr.percentile(0.5), blend_psnr.percentile(0.0));
 	printf("  repeat previous frame mean %.2f dB | median %.2f | worst %.2f\n", repeat_psnr.mean(), repeat_psnr.percentile(0.5), repeat_psnr.percentile(0.0));
 	printf("fine detail kept, relative to the real in-between frame (1.00 = as crisp as a real frame)\n");
-	printf("  generated (RIFE)      mean %.3f | lowest %.3f\n", detail_kept.mean(), detail_kept.percentile(0.0));
+	printf("  generated (%-5s)    mean %.3f | lowest %.3f\n", rife.label.c_str(), detail_kept.mean(), detail_kept.percentile(0.0));
 	printf("  blend of neighbours   mean %.3f\n", blend_detail_kept.mean());
+	if(step > 2)
+	{
+		printf("per phase (t = k/%zu)\n", step);
+		for(size_t k = 0; k < phase_psnr.size(); k++)
+			printf("  k=%zu t=%.3f  PSNR mean %.2f dB | detail kept mean %.3f\n",
+				k + 1, (double)(k + 1) / (double)step, phase_psnr[k].mean(), phase_detail[k].mean());
+	}
 	if(!regions.empty())
 	{
 		printf("inside the %zu marked region(s) only\n", regions.size());
-		printf("  generated (RIFE)      mean %.2f dB | median %.2f | worst %.2f\n", rife_roi_psnr.mean(), rife_roi_psnr.percentile(0.5), rife_roi_psnr.percentile(0.0));
+		printf("  generated (%-5s)    mean %.2f dB | median %.2f | worst %.2f\n", rife.label.c_str(), rife_roi_psnr.mean(), rife_roi_psnr.percentile(0.5), rife_roi_psnr.percentile(0.0));
 		printf("  blend of neighbours   mean %.2f dB | median %.2f | worst %.2f\n", blend_roi_psnr.mean(), blend_roi_psnr.percentile(0.5), blend_roi_psnr.percentile(0.0));
 		printf("static pixels in those regions (unchanged across the three real frames)\n");
-		printf("  generated (RIFE)      mean %.2f dB | worst frame %.2f | largest single error: mean %.0f, max %.0f levels\n",
-			static_psnr.mean(), static_psnr.percentile(0.0), static_worst.mean(), static_worst.percentile(1.0));
+		printf("  generated (%-5s)    mean %.2f dB | worst frame %.2f | largest single error: mean %.0f, max %.0f levels\n",
+			rife.label.c_str(), static_psnr.mean(), static_psnr.percentile(0.0), static_worst.mean(), static_worst.percentile(1.0));
 	}
 	return 0;
 }
@@ -633,7 +765,7 @@ int runConvert(const Clip &clip, const std::map<std::string, std::string> &args)
 		fprintf(stderr, "--out <file> is required\n");
 		return 1;
 	}
-	RifeInterpolator rife;
+	Interpolator rife;
 	if(!initInterpolator(rife, args))
 		return 1;
 
@@ -701,8 +833,10 @@ void usage()
 	fprintf(stderr,
 		"usage:\n"
 		"  robzfg-lab gpus\n"
-		"  robzfg-lab bench   --input <video> --model <dir> [--frames N] [--gpu I] [--flowdiv 1|2|4]\n"
-		"  robzfg-lab quality --input <60 fps video> --model <dir> [--frames N] [--out file.mp4]\n"
+		"  robzfg-lab bench   --input <video> --engine rife --model <dir> [--frames N] [--gpu I] [--flowdiv 1|2|4]\n"
+		"  robzfg-lab bench   --input <video> --engine apple [--phases 0.25,0.5,0.75] [--sharpen 1.0] [--bandpixels N] [--frames N]\n"
+		"  robzfg-lab quality --input <60 fps video> --engine rife --model <dir> [--frames N] [--out file.mp4]\n"
+		"  robzfg-lab quality --input <120 fps video> --engine apple --phases 0.25,0.5,0.75 --step 4 --frames N\n"
 		"  robzfg-lab dedup   --input <video> [--frames N] [--verbose 1]\n"
 		"  robzfg-lab convert --input <video> --model <dir> --out file.mp4 [--frames N]\n");
 }

@@ -4,6 +4,7 @@
 #include <chiaki/sock.h>
 
 #include <fcntl.h>
+#include <errno.h>
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -193,6 +194,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stop_pipe_connect(ChiakiStopPipe *stop_pipe
 #else
 		if(errno == ECONNREFUSED)
 			return CHIAKI_ERR_CONNECTION_REFUSED;
+		else if(errno == EPERM)
+			return CHIAKI_ERR_PERMISSION_DENIED;
 		else
 			return CHIAKI_ERR_NETWORK;
 #endif
@@ -249,6 +252,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stop_pipe_connect(ChiakiStopPipe *stop_pipe
 			return CHIAKI_ERR_HOST_DOWN;
 		case EHOSTUNREACH:
 			return CHIAKI_ERR_HOST_UNREACH;
+		case EPERM:
+			return CHIAKI_ERR_PERMISSION_DENIED;
 		default:
 			return CHIAKI_ERR_UNKNOWN;
 	}

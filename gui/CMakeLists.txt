@@ -70,15 +70,15 @@ set(SOURCE_FILES
 set(RESOURCE_FILES "")
 
 if(APPLE)
-	list(APPEND RESOURCE_FILES "robzplay.icns")
+	list(APPEND RESOURCE_FILES "kadence.icns")
 elseif(WIN32)
 	configure_file(
 		${CMAKE_CURRENT_SOURCE_DIR}/chiaking.rc.in
 		${CMAKE_CURRENT_SOURCE_DIR}/chiaking.rc
 		@ONLY)
 	list(APPEND RESOURCE_FILES "chiaking.rc")
-	# Robz Play: rebuild the resource when the icon changes, not only when the .rc does
-	set_source_files_properties(chiaking.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/robzplay.ico)
+	# Kadence: rebuild the resource when the icon changes, not only when the .rc does
+	set_source_files_properties(chiaking.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/kadence.ico)
 endif()
 
 if(CHIAKI_ENABLE_STEAMDECK_NATIVE AND LINUX)
@@ -96,6 +96,8 @@ if(APPLE)
 		src/macWakeSleep.cpp
 		# Robz Play: reading the stream's text with Apple Vision
 		src/ocr_vision.mm
+		include/macNetworkDiagnostics.h
+		src/macNetworkDiagnostics.mm
 	)
 	set_source_files_properties(src/ocr_vision.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 else()
@@ -190,22 +192,65 @@ endif()
 if(APPLE)
 	target_link_libraries(chiaki "-framework AVFoundation" "-framework IOKit" "-framework CoreVideo"
 		# Robz Play: reading the stream's text with Apple Vision
-		"-framework Vision" "-framework CoreGraphics" "-framework Foundation")
+		"-framework Vision" "-framework CoreGraphics" "-framework Foundation"
+		"-framework Security")
 	set_target_properties(chiaki PROPERTIES
 		BUILD_RPATH "@executable_path/../Frameworks;/opt/homebrew/lib"
 		INSTALL_RPATH "@executable_path/../Frameworks;/opt/homebrew/lib")
+
+	# Kadence: compile the Icon Composer source into Assets.car so macOS 26+ draws the
+	# native Liquid Glass icon instead of adapting the legacy kadence.icns bitmap.
+	find_program(KADENCE_XCRUN xcrun)
+	set(KADENCE_ACTOOL "")
+	if(KADENCE_XCRUN)
+		execute_process(COMMAND "${KADENCE_XCRUN}" --find actool
+			OUTPUT_VARIABLE KADENCE_ACTOOL
+			OUTPUT_STRIP_TRAILING_WHITESPACE
+			ERROR_QUIET
+			RESULT_VARIABLE KADENCE_ACTOOL_RESULT)
+		if(NOT KADENCE_ACTOOL_RESULT EQUAL 0)
+			set(KADENCE_ACTOOL "")
+		endif()
+	endif()
+	if(KADENCE_ACTOOL)
+		set(KADENCE_ICON_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/AppIcon.icon")
+		set(KADENCE_ICON_OUT "${CMAKE_CURRENT_BINARY_DIR}/KadenceIcon")
+		add_custom_command(
+			OUTPUT "${KADENCE_ICON_OUT}/Assets.car"
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${KADENCE_ICON_OUT}"
+			COMMAND "${KADENCE_ACTOOL}" "${KADENCE_ICON_SOURCE}"
+				--compile "${KADENCE_ICON_OUT}"
+				--output-format human-readable-text --notices --warnings --errors
+				--output-partial-info-plist "${KADENCE_ICON_OUT}/partial-info.plist"
+				--app-icon AppIcon --include-all-app-icons
+				--enable-on-demand-resources NO
+				--development-region en --target-device mac
+				--minimum-deployment-target 12.0 --platform macosx
+			DEPENDS "${KADENCE_ICON_SOURCE}/icon.json" "${KADENCE_ICON_SOURCE}/Assets/k-mark.svg"
+			COMMENT "Compiling the Kadence app icon with actool"
+			VERBATIM)
+		add_custom_target(kadence-appicon DEPENDS "${KADENCE_ICON_OUT}/Assets.car")
+		add_dependencies(chiaki kadence-appicon)
+		set(KADENCE_HAS_APPICON TRUE)
+		# Both plist icon keys must name the same icon: macOS 26+ uses the
+		# Assets.car (AppIcon), older systems fall back to this .icns.
+		set(KADENCE_CF_ICON_FILE "AppIcon.icns")
+	else()
+		set(KADENCE_CF_ICON_FILE "kadence.icns")
+		message(STATUS "actool not found; Kadence uses only the legacy kadence.icns icon")
+	endif()
 endif()
 
 # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fanalyzer")
 set_target_properties(chiaki PROPERTIES
-		OUTPUT_NAME "RobzPlay"
+		OUTPUT_NAME "Kadence"
 		MACOSX_BUNDLE TRUE
 		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/MacOSXBundleInfo.plist.in"
 		MACOSX_BUNDLE_BUNDLE_NAME "Kadence"
 		MACOSX_BUNDLE_BUNDLE_VERSION ${ROBZPLAY_VERSION}
 		MACOSX_BUNDLE_COPYRIGHT "Kadence / chiaki-ng (AGPLv3)"
 		MACOSX_BUNDLE_GUI_IDENTIFIER "org.robzplay.RobzPlay"
-		MACOSX_BUNDLE_ICON_FILE robzplay.icns
+		MACOSX_BUNDLE_ICON_FILE kadence.icns
 		RESOURCE "${RESOURCE_FILES}")
 
 install(TARGETS chiaki
@@ -216,14 +261,71 @@ install(TARGETS chiaki
 # the settings needs no separate install. Any folder under robzfg/models with a
 # flownet.param is offered by the settings (see QmlBackend::frameGenModels).
 if(APPLE)
+	# Models are data, so they live in Resources (not MacOS): codesign seals
+	# MacOS as code-only, and data there keeps the bundle from verifying.
+	# QmlBackend already searches ../Resources/models next to the executable.
 	add_custom_command(TARGET chiaki POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_CONTENT_DIR:chiaki>/MacOS/models"
 		COMMAND ${CMAKE_COMMAND} -E copy_directory
 			"${CMAKE_CURRENT_SOURCE_DIR}/../robzfg/models"
-			"$<TARGET_BUNDLE_CONTENT_DIR:chiaki>/MacOS/models"
+			"$<TARGET_BUNDLE_CONTENT_DIR:chiaki>/Resources/models"
 		COMMENT "Copying frame generation models into the app")
+	if(KADENCE_HAS_APPICON)
+		add_custom_command(TARGET chiaki POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy
+				"${KADENCE_ICON_OUT}/Assets.car"
+				"$<TARGET_BUNDLE_CONTENT_DIR:chiaki>/Resources/Assets.car"
+			COMMENT "Copying the compiled Liquid Glass app icon into the app")
+		add_custom_command(TARGET chiaki POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy
+				"${KADENCE_ICON_OUT}/AppIcon.icns"
+				"$<TARGET_BUNDLE_CONTENT_DIR:chiaki>/Resources/AppIcon.icns"
+			COMMENT "Copying the actool fallback .icns into the app")
+	endif()
+	# Assets.car (and the other copied resources) land in the bundle after
+	# linking, so without re-signing they are outside the code signature and
+	# iconservices ignores the catalog, stretching the legacy .icns instead.
+	if(KADENCE_HAS_APPICON)
+		# The compiled Assets.car + AppIcon.icns are the app icon; the legacy
+		# kadence.icns copied as a resource would just be a second icon inside.
+		add_custom_command(TARGET chiaki POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_BUNDLE_CONTENT_DIR:chiaki>/Resources/kadence.icns"
+			COMMENT "Removing the redundant legacy icon from the app")
+	endif()
+	find_program(KADENCE_CODESIGN codesign)
+	if(KADENCE_CODESIGN)
+		# Prefer a stable signing identity when it is in the keychain: with ad-hoc
+		# signing every build changes the CDHash and macOS drops the Local Network
+		# permission, so the console becomes unreachable (EPERM on TCP :9295).
+		set(KADENCE_SIGN_IDENTITY "-")
+		find_program(KADENCE_SECURITY security)
+		if(KADENCE_SECURITY)
+			execute_process(COMMAND "${KADENCE_SECURITY}" find-identity -v -p codesigning
+				OUTPUT_VARIABLE KADENCE_IDENTITIES
+				OUTPUT_STRIP_TRAILING_WHITESPACE
+				ERROR_QUIET)
+			if(KADENCE_IDENTITIES MATCHES "Developer ID Application")
+				# Use the exact Developer ID identity line for notarizable builds.
+				string(REGEX MATCH "[A-F0-9]{40} \"Developer ID Application[^\"]*\"" KADENCE_DEV_ID_LINE "${KADENCE_IDENTITIES}")
+				if(KADENCE_DEV_ID_LINE)
+					string(REGEX REPLACE "^[A-F0-9]{40} \"(.*)\"$" "\\1" KADENCE_SIGN_IDENTITY "${KADENCE_DEV_ID_LINE}")
+				endif()
+			elseif(KADENCE_IDENTITIES MATCHES "Kadence Dev")
+				set(KADENCE_SIGN_IDENTITY "Kadence Dev")
+			endif()
+		endif()
+		if(KADENCE_SIGN_IDENTITY STREQUAL "-")
+			message(WARNING "No stable codesign identity found: falling back to ad-hoc signing, which can invalidate the macOS Local Network permission for PS5 discovery/connection")
+		endif()
+		add_custom_command(TARGET chiaki POST_BUILD
+			COMMAND "${KADENCE_CODESIGN}" --force --sign "${KADENCE_SIGN_IDENTITY}"
+				--entitlements "${CMAKE_CURRENT_SOURCE_DIR}/entitlements.xml"
+				"$<TARGET_BUNDLE_DIR:chiaki>"
+			COMMENT "Signing the Kadence app bundle")
+	endif()
 endif()
 install(FILES chiaking.desktop DESTINATION share/applications)
-install(FILES chiaking.png DESTINATION share/icons/hicolor/512x512/apps)
+install(FILES kadence.png DESTINATION share/icons/hicolor/512x512/apps)
 install(FILES io.github.streetpea.Chiaki4deck.appdata.xml DESTINATION share/metainfo)
 
 # Robz Play: replays a video file into the frame generation stage as if it were a live

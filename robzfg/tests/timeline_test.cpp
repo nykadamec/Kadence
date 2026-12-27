@@ -326,11 +326,31 @@ void testHighDetail()
 	CHECK(r.grid_error_p95_us < 1500.0, "%.0f us", r.grid_error_p95_us);
 }
 
+void testBorderlineCost()
+{
+	// Apple VideoToolbox at 1080p on an M1 is ready about 24-26 ms after the real frame:
+	// 72-78 % of the 33.3 ms a 30 fps game leaves between its pictures. With a 90 % share
+	// (the estimate of 31.5 ms plus 15 %) the delay has to follow that cost, and every pair
+	// must still get its generated picture. The old 80 % ceiling cut the delay off at
+	// 26.7 ms and held every other picture back once the GPU needed a millisecond more.
+	Scenario s;
+	s.name = "generating takes 31 ms (Apple VideoToolbox)";
+	s.first_us = 31000.0;
+	const Result r = run(s, 12);
+	print(s, r);
+	CHECK(r.generated >= r.pictures - 12, "generated %d of %d", r.generated, r.pictures);
+	CHECK(r.held <= r.pictures / 50, "held %d of %d", r.held, r.pictures);
+	CHECK(r.late <= r.pictures / 50, "late %d of %d", r.late, r.pictures);
+	// one slot, plus the ready allowance (up to 95 % of the typical spacing), plus lateness
+	CHECK(r.latency_avg_us > TRUE_PERIOD + 40000.0 && r.latency_avg_us < TRUE_PERIOD + 50000.0, "%.0f us", r.latency_avg_us);
+	CHECK(r.grid_error_p95_us < 1500.0, "%.0f us", r.grid_error_p95_us);
+}
+
 void testTooHeavy()
 {
 	Scenario s;
-	s.name = "generating takes 31 ms";
-	s.first_us = 31000.0;
+	s.name = "generating takes 37 ms";
+	s.first_us = 37000.0;
 	const Result r = run(s, 12);
 	print(s, r);
 	// More than the time between two new pictures allows. The delay stops at its limit
@@ -338,7 +358,7 @@ void testTooHeavy()
 	// enough for it and left out elsewhere, and the real pictures stay on their slots.
 	CHECK(r.held > r.pictures / 5, "held %d of %d", r.held, r.pictures);
 	CHECK(r.late <= r.pictures / 20, "late %d of %d", r.late, r.pictures);
-	CHECK(r.latency_max_us < TRUE_PERIOD + 0.8 * 2.0 * TRUE_PERIOD + 1.25 * TRUE_PERIOD + 1500.0, "%.0f us", r.latency_max_us);
+	CHECK(r.latency_max_us < TRUE_PERIOD + 0.95 * 2.0 * TRUE_PERIOD + 1.25 * TRUE_PERIOD + 1500.0, "%.0f us", r.latency_max_us);
 	CHECK(r.real_grid_error_p95_us < 1500.0, "%.0f us", r.real_grid_error_p95_us);
 }
 
@@ -451,6 +471,64 @@ void testTarget120()
 	CHECK(r.generated >= (r.pictures - 12) * 3 * 95 / 100, "generated %d for %d", r.generated, r.pictures);
 	CHECK(r.interval_p05_us > TRUE_PERIOD / 2.0 - 2500.0 && r.interval_p95_us < TRUE_PERIOD / 2.0 + 2500.0, "%.0f-%.0f us", r.interval_p05_us, r.interval_p95_us);
 	CHECK(r.late <= r.pictures / 25, "late %d", r.late);
+}
+
+void testLiveTargetChange()
+{
+	printf("  live target change\n");
+	OutputTimeline timeline;
+	timeline.reset(NOMINAL_PERIOD, 60, 3);
+	OutputTimeline::Costs costs;
+	costs.first_us = 4000.0;
+	costs.rest_us = 1000.0;
+	costs.ready_delay_us = 4500.0;
+	uint64_t t = 2000000;
+	auto feed = [&](int frames, uint64_t &next_arrival, bool &have_plan, OutputTimeline::Plan &plan) {
+		for(int i = 0; i < frames; i++)
+		{
+			const uint64_t arrival = next_arrival;
+			next_arrival += (uint64_t)NOMINAL_PERIOD;
+			timeline.observe(arrival);
+			if(i % 2 == 0)
+			{
+				plan = timeline.plan(arrival + 500, costs, true);
+				have_plan = true;
+			}
+		}
+	};
+	uint64_t next = t;
+	bool have_plan = false;
+	OutputTimeline::Plan plan;
+	// Let the source cadence settle at 60 fps: new picture every two slots, one generated.
+	feed(60, next, have_plan, plan);
+	CHECK(have_plan && plan.spacing == 2, "spacing at 60 %d", plan.spacing);
+	CHECK(plan.generated.size() == 1, "generated at 60 %d", (int)plan.generated.size());
+	if(plan.generated.size() == 1)
+	{
+		const double step = (double)plan.real_due_us - (double)plan.generated[0].due_us;
+		CHECK(std::abs(step - NOMINAL_PERIOD) < 100.0, "step at 60 %.0f us", step);
+	}
+	const unsigned int jumps_before = timeline.streamClock().jumps();
+	// Switching the target live must keep the clock and the learnt two-slot cadence.
+	timeline.retuneTarget(120, 3);
+	feed(60, next, have_plan, plan);
+	CHECK(timeline.streamClock().jumps() == jumps_before, "jumps %u -> %u", jumps_before, timeline.streamClock().jumps());
+	CHECK(plan.spacing == 2, "spacing at 120 %d", plan.spacing);
+	CHECK(plan.generated.size() == 3, "generated at 120 %d", (int)plan.generated.size());
+	if(plan.generated.size() == 3)
+	{
+		// 120 fps: half a slot between pictures, from the first generated to the real one
+		const double step = (double)plan.real_due_us - (double)plan.generated.back().due_us;
+		const double span = (double)plan.real_due_us - (double)plan.generated[0].due_us;
+		CHECK(std::abs(step - NOMINAL_PERIOD / 2.0) < 100.0, "last step at 120 %.0f us", step);
+		CHECK(std::abs(span - 1.5 * NOMINAL_PERIOD) < 150.0, "span at 120 %.0f us", span);
+	}
+	// And back down without losing the cadence either.
+	timeline.retuneTarget(60, 3);
+	feed(60, next, have_plan, plan);
+	CHECK(timeline.streamClock().jumps() == jumps_before, "jumps after return %u -> %u", jumps_before, timeline.streamClock().jumps());
+	CHECK(plan.spacing == 2, "spacing back at 60 %d", plan.spacing);
+	CHECK(plan.generated.size() == 1, "generated back at 60 %d", (int)plan.generated.size());
 }
 
 void testJitterSpikes()
@@ -711,6 +789,7 @@ int main(int argc, char **argv)
 		{"plan", testPlanBasics},
 		{"steady", testSteady},
 		{"high detail", testHighDetail},
+		{"borderline cost", testBorderlineCost},
 		{"too heavy", testTooHeavy},
 		{"dips", testDips},
 		{"dip smoothing", testDipSmoothing},
@@ -718,6 +797,7 @@ int main(int argc, char **argv)
 		{"slow game", testSlowGame},
 		{"source at target", testSourceAtTarget},
 		{"target 120", testTarget120},
+		{"live target change", testLiveTargetChange},
 		{"jitter spikes", testJitterSpikes},
 		{"console skip", testConsoleSkip},
 		{"stall", testStall},

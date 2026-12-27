@@ -65,10 +65,18 @@ jobs:
           install_name_tool -change @rpath/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib chiaki-ng.app/Contents/MacOS/chiaki || true
           install_name_tool -change /opt/homebrew/lib/libSDL2-2.0.0.dylib @executable_path/libSDL2-2.0.0.dylib chiaki-ng.app/Contents/MacOS/chiaki || true
           ln -s libvulkan.1.dylib chiaki-ng.app/Contents/Frameworks/vulkan
-          codesign --force --entitlements gui/entitlements.xml --deep --sign - chiaki-ng.app
-          rm -f chiaki-ng.dmg
-          hdiutil create -srcfolder chiaki-ng.app chiaki-ng.dmg
-          codesign --force --entitlements gui/entitlements.xml --deep --sign - chiaki-ng.dmg
+          if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
+            scripts/macos-sign.sh chiaki-ng.app "$MACOS_SIGN_IDENTITY"
+            rm -f chiaki-ng.dmg
+            hdiutil create -srcfolder chiaki-ng.app chiaki-ng.dmg
+            codesign --force --timestamp --options runtime --sign "$MACOS_SIGN_IDENTITY" chiaki-ng.dmg
+          else
+            echo "::warning::Ad-hoc signing changes the code signature; macOS Local Network permission must be granted again for this CI build."
+            codesign --force --entitlements gui/entitlements.xml --deep --sign - chiaki-ng.app
+            rm -f chiaki-ng.dmg
+            hdiutil create -srcfolder chiaki-ng.app chiaki-ng.dmg
+            codesign --force --entitlements gui/entitlements.xml --deep --sign - chiaki-ng.dmg
+          fi
 
       - name: Upload chiaki-ng Artifact
         uses: actions/upload-artifact@v7

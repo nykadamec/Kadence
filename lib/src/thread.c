@@ -155,6 +155,25 @@ CHIAKI_EXPORT void chiaki_thread_set_affinity(ChiakiThreadName name)
 			pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 			break;
 	}
+#elif defined(_WIN32)
+	// Mirror the macOS QoS mapping: the threads that feed the decoder and the console
+	// feedback go time-critical, everything else just above normal. Normal priority
+	// threads get preempted by unrelated desktop work and that shows up as stutter
+	// in the decoded stream. Best effort: a failed call only loses the hint.
+	switch(name)
+	{
+		case CHIAKI_THREAD_NAME_TAKION:
+		case CHIAKI_THREAD_NAME_TAKION_SEND:
+		case CHIAKI_THREAD_NAME_RUDP_SEND:
+		case CHIAKI_THREAD_NAME_FEEDBACK:
+		case CHIAKI_THREAD_NAME_GKCRYPT:
+		case CHIAKI_THREAD_NAME_CONGESTION:
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+			break;
+		default:
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+			break;
+	}
 #endif
 	if(g_affinity_cb)
 		g_affinity_cb(name, g_affinity_cb_user);

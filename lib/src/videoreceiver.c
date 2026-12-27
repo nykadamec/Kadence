@@ -6,12 +6,25 @@
 
 #include <string.h>
 
-// Smart Fast-IDR Recovery: retry quickly after 200 ms, then back off to 400 / 800 ms
-// so a lost keyframe recovers in a few frames instead of freezing for a full second.
+// Smart Fast-IDR Recovery: retry quickly after 200 ms, then back off to 400 / 800 ms,
+// then settle on one request per CHIAKI_VIDEO_IDR_RETRY_STEADY_MS for as long as the wait
+// lasts, so a lost keyframe recovers in a few frames and never freezes the picture forever.
 #define VIDEO_IDR_RETRY_BASE_MS 200
 #define VIDEO_IDR_RETRY_MAX_MS 800
+#define VIDEO_IDR_RETRY_BACKOFF_MAX 3
+#define VIDEO_IDR_STALL_REPORT_MS 500
 
 static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *video_receiver);
+
+CHIAKI_EXPORT uint64_t chiaki_video_receiver_idr_retry_interval_ms(uint32_t retry_count, uint32_t backoff_retry_max)
+{
+	if(retry_count >= backoff_retry_max)
+		return CHIAKI_VIDEO_IDR_RETRY_STEADY_MS;
+	uint64_t interval_ms = (uint64_t)VIDEO_IDR_RETRY_BASE_MS << retry_count;
+	if(interval_ms > VIDEO_IDR_RETRY_MAX_MS)
+		interval_ms = VIDEO_IDR_RETRY_MAX_MS;
+	return interval_ms;
+}
 
 static void add_ref_frame(ChiakiVideoReceiver *video_receiver, int32_t frame)
 {
@@ -62,6 +75,9 @@ CHIAKI_EXPORT void chiaki_video_receiver_init(ChiakiVideoReceiver *video_receive
 	video_receiver->waiting_for_idr = false;
 	video_receiver->idr_request_last_ms = 0;
 	video_receiver->idr_retry_count = 0;
+	video_receiver->idr_backoff_retry_max = VIDEO_IDR_RETRY_BACKOFF_MAX;
+	video_receiver->idr_wait_started_ms = 0;
+	video_receiver->idr_stall_reported_ms = 0;
 	chiaki_mutex_init(&video_receiver->frames_lost_mutex, false);
 }
 
@@ -81,33 +97,34 @@ CHIAKI_EXPORT void chiaki_video_receiver_set_waiting_for_idr(ChiakiVideoReceiver
 	if(waiting_for_idr)
 	{
 		video_receiver->idr_request_last_ms = chiaki_time_now_monotonic_ms();
+		video_receiver->idr_wait_started_ms = video_receiver->idr_request_last_ms;
 		video_receiver->idr_retry_count = 0;
 	}
 	else
 	{
 		video_receiver->idr_retry_count = 0;
+		video_receiver->idr_wait_started_ms = 0;
 	}
 	chiaki_mutex_unlock(&video_receiver->waiting_for_idr_mutex);
 }
 
 /**
  * While waiting for an IDR frame, request it again using fast exponential backoff
- * (200 ms -> 400 ms -> 800 ms) so dropped IDR requests recover quickly without flooding.
+ * (200 ms -> 400 ms -> 800 ms -> every CHIAKI_VIDEO_IDR_RETRY_STEADY_MS) so dropped IDR
+ * requests recover quickly without flooding, and an unanswered request is never abandoned.
  */
-static void video_receiver_retry_idr_request(ChiakiVideoReceiver *video_receiver)
+CHIAKI_EXPORT void chiaki_video_receiver_retry_idr_request(ChiakiVideoReceiver *video_receiver)
 {
 	chiaki_mutex_lock(&video_receiver->waiting_for_idr_mutex);
 	uint64_t now_ms = chiaki_time_now_monotonic_ms();
-	uint32_t shift = video_receiver->idr_retry_count > 2 ? 2 : video_receiver->idr_retry_count;
-	uint64_t interval_ms = (uint64_t)VIDEO_IDR_RETRY_BASE_MS << shift;
-	if(interval_ms > VIDEO_IDR_RETRY_MAX_MS)
-		interval_ms = VIDEO_IDR_RETRY_MAX_MS;
+	uint64_t interval_ms = chiaki_video_receiver_idr_retry_interval_ms(video_receiver->idr_retry_count,
+			video_receiver->idr_backoff_retry_max);
 	bool due = video_receiver->waiting_for_idr
 		&& now_ms - video_receiver->idr_request_last_ms >= interval_ms;
 	if(due)
 	{
 		video_receiver->idr_request_last_ms = now_ms;
-		if(video_receiver->idr_retry_count < 8)
+		if(video_receiver->idr_retry_count < UINT32_MAX)
 			video_receiver->idr_retry_count++;
 	}
 	chiaki_mutex_unlock(&video_receiver->waiting_for_idr_mutex);
@@ -116,9 +133,47 @@ static void video_receiver_retry_idr_request(ChiakiVideoReceiver *video_receiver
 
 	ChiakiErrorCode err = stream_connection_send_idr_request(&video_receiver->session->stream_connection);
 	if(err == CHIAKI_ERR_SUCCESS)
-		CHIAKI_LOGI(video_receiver->log, "Still waiting for IDR frame, requested it again");
+		CHIAKI_LOGI(video_receiver->log, "Still waiting for IDR frame, requested it again (%u)",
+				(unsigned int)video_receiver->idr_retry_count);
 	else
 		CHIAKI_LOGW(video_receiver->log, "Still waiting for IDR frame and the request could not be sent again: %s", chiaki_error_string(err));
+}
+
+/**
+ * Once the keyframe wait is long enough to be a visible freeze, report the broken
+ * reference chain so the console starts a clean GOP and the frontend can surface it.
+ */
+static void video_receiver_report_idr_stall(ChiakiVideoReceiver *video_receiver)
+{
+	chiaki_mutex_lock(&video_receiver->waiting_for_idr_mutex);
+	bool waiting = video_receiver->waiting_for_idr;
+	uint64_t now_ms = chiaki_time_now_monotonic_ms();
+	uint64_t waiting_ms = (waiting && video_receiver->idr_wait_started_ms > 0
+			&& now_ms >= video_receiver->idr_wait_started_ms)
+		? now_ms - video_receiver->idr_wait_started_ms : 0;
+	chiaki_mutex_unlock(&video_receiver->waiting_for_idr_mutex);
+
+	if(!waiting || waiting_ms < VIDEO_IDR_STALL_REPORT_MS)
+		return;
+
+	uint64_t now = chiaki_time_now_monotonic_ms();
+	if(now - video_receiver->idr_stall_reported_ms < VIDEO_IDR_STALL_REPORT_MS)
+		return;
+	video_receiver->idr_stall_reported_ms = now;
+
+	CHIAKI_LOGI(video_receiver->log, "Waiting for IDR for %llu ms, asking the console for a clean keyframe",
+			(unsigned long long)waiting_ms);
+
+	ChiakiSeqNum16 next_frame_expected = (ChiakiSeqNum16)(video_receiver->frame_index_prev_complete + 1);
+	ChiakiSeqNum16 last_frame = video_receiver->frame_index_cur >= 0
+		? (ChiakiSeqNum16)video_receiver->frame_index_cur : next_frame_expected;
+	stream_connection_send_corrupt_frame(&video_receiver->session->stream_connection, next_frame_expected, last_frame);
+
+	ChiakiEvent event = { 0 };
+	event.type = CHIAKI_EVENT_VIDEO_FEC_FAILURE;
+	event.video_fec_failure.frame_index = video_receiver->frame_index_cur;
+	event.video_fec_failure.idr_request_sent = true;
+	chiaki_session_send_event(video_receiver->session, &event);
 }
 
 CHIAKI_EXPORT bool chiaki_video_receiver_get_waiting_for_idr(ChiakiVideoReceiver *video_receiver)
@@ -157,6 +212,16 @@ CHIAKI_EXPORT void chiaki_video_receiver_stream_info(ChiakiVideoReceiver *video_
 		CHIAKI_LOGI(video_receiver->log, "  %zu: %ux%u", i, profile->width, profile->height);
 		//chiaki_log_hexdump(video_receiver->log, CHIAKI_LOG_DEBUG, profile->header, profile->header_sz);
 	}
+}
+
+static void record_lost_frames(ChiakiVideoReceiver *receiver, uint16_t count)
+{
+	if(!count)
+		return;
+	chiaki_mutex_lock(&receiver->frames_lost_mutex);
+	receiver->frames_lost += count;
+	receiver->frames_lost_total += count;
+	chiaki_mutex_unlock(&receiver->frames_lost_mutex);
 }
 
 CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_receiver, ChiakiTakionAVPacket *packet)
@@ -198,6 +263,11 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 		if(video_receiver->packet_stats)
 			chiaki_frame_processor_report_packet_stats(&video_receiver->frame_processor, video_receiver->packet_stats);
 
+		// Drive the IDR retry cadence from the receive path too, so a wait that stalled
+		// between frames still gets its next request and is escalated instead of freezing.
+		chiaki_video_receiver_retry_idr_request(video_receiver);
+		video_receiver_report_idr_stall(video_receiver);
+
 		// last frame not flushed yet?
 		if(video_receiver->frame_index_cur >= 0 && video_receiver->frame_index_prev != video_receiver->frame_index_cur)
 			err = chiaki_video_receiver_flush_frame(video_receiver);
@@ -206,7 +276,12 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 			CHIAKI_LOGW(video_receiver->log, "Video receiver could not flush frame.");
 
 		ChiakiSeqNum16 next_frame_expected = (ChiakiSeqNum16)(video_receiver->frame_index_prev_complete + 1);
+		// Count only gaps between successive observed indices, including 16-bit wrap.
+		// The range reported to the console can overlap earlier reports.
+		if(video_receiver->frame_index_cur >= 0)
+			record_lost_frames(video_receiver, (uint16_t)(frame_index - video_receiver->frame_index_cur - 1));
 		if(chiaki_seq_num_16_gt(frame_index, next_frame_expected)
+			&& !chiaki_video_receiver_get_waiting_for_idr(video_receiver)
 			&& !(frame_index == 1 && video_receiver->frame_index_cur < 0)) // ok for frame 1
 		{
 			CHIAKI_LOGW(video_receiver->log, "Detected missing or corrupt frame(s) from %d to %d", next_frame_expected, (int)frame_index);
@@ -270,7 +345,7 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 				else
 				{
 					CHIAKI_LOGW(video_receiver->log, "Video FEC failure, already waiting for requested IDR");
-					video_receiver_retry_idr_request(video_receiver);
+					chiaki_video_receiver_retry_idr_request(video_receiver);
 				}
 				ChiakiEvent event = { 0 };
 				event.type = CHIAKI_EVENT_VIDEO_FEC_FAILURE;
@@ -278,13 +353,9 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 				event.video_fec_failure.idr_request_sent = idr_request_sent;
 				chiaki_session_send_event(video_receiver->session, &event);
 			}
-		int32_t lost = video_receiver->frame_index_cur - next_frame_expected + 1;
-		chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
-		video_receiver->frames_lost += lost;
-		video_receiver->frames_lost_total += lost;
-		chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
+		}
+		record_lost_frames(video_receiver, 1);
 		video_receiver->frame_index_prev = video_receiver->frame_index_cur;
-	}
 		CHIAKI_LOGW(video_receiver->log, "Failed to complete frame %d", (int)video_receiver->frame_index_cur);
 		return CHIAKI_ERR_UNKNOWN;
 	}
@@ -305,7 +376,8 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 			else
 			{
 				CHIAKI_LOGV(video_receiver->log, "Skipping P-frame %d while waiting for IDR", (int)video_receiver->frame_index_cur);
-				video_receiver_retry_idr_request(video_receiver);
+				chiaki_video_receiver_retry_idr_request(video_receiver);
+				record_lost_frames(video_receiver, 1);
 				video_receiver->frame_index_prev = video_receiver->frame_index_cur;
 				return CHIAKI_ERR_SUCCESS;
 			}
@@ -332,10 +404,7 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 				if(!recovered)
 				{
 					succ = false;
-					chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
-					video_receiver->frames_lost++;
-					video_receiver->frames_lost_total++;
-					chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
+					record_lost_frames(video_receiver, 1);
 					CHIAKI_LOGW(video_receiver->log, "Missing reference frame %d for decoding frame %d", (int)ref_frame_index, (int)video_receiver->frame_index_cur);
 				}
 			}
