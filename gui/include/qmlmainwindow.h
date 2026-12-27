@@ -7,6 +7,7 @@
 #include <QAtomicInteger>
 #include <QWindow>
 #include <QQuickWindow>
+#include <QRect>
 #include <QLoggingCategory>
 #include <deque>
 #include <atomic>
@@ -76,6 +77,8 @@ class QmlMainWindow : public QWindow
     // Custom titlebar state (frameless window)
     Q_PROPERTY(bool windowMaximized READ windowMaximized NOTIFY windowChromeChanged)
     Q_PROPERTY(bool windowFullscreen READ windowFullscreen NOTIFY windowChromeChanged)
+    // Mini always-on-top stream window. Same session and present path as the full window.
+    Q_PROPERTY(bool pictureInPicture READ pictureInPicture NOTIFY pictureInPictureChanged)
 
 public:
     enum class UpdateRequestReason {
@@ -146,6 +149,7 @@ public:
 
     void fullscreenTime();
     void normalTime();
+    void leavePictureInPicture(bool restore_previous_window);
 
     bool isStreamWindowAdjustable() { return is_stream_window_adjustable; }
     void setStreamWindowAdjustable(bool adjustable) { is_stream_window_adjustable = adjustable; }
@@ -202,8 +206,12 @@ public:
     }
     Q_INVOKABLE void minimizeWindow() { showMinimized(); }
     Q_INVOKABLE void closeWindow() { close(); }
+    Q_INVOKABLE void enterPictureInPicture();
+    Q_INVOKABLE void exitPictureInPicture();
+    Q_INVOKABLE void togglePictureInPicture();
     bool windowMaximized() const { return (windowState() & Qt::WindowMaximized) != 0; }
     bool windowFullscreen() const { return (windowState() & Qt::WindowFullScreen) != 0; }
+    bool pictureInPicture() const { return picture_in_picture; }
     void armVerbosePlaceboQuietWindow();
     bool startupWarmupFrameActive() const { return startup_warmup_frame_active; }
 
@@ -248,6 +256,7 @@ signals:
     void loadingTransitionCompleteChanged();
     void statsOverlayActiveChanged();
     void windowChromeChanged();
+    void pictureInPictureChanged();
 
 private:
     friend class BufferedPlaybackPacerThread;
@@ -401,6 +410,10 @@ private:
     int dropped_frames = 0;
     bool is_window_adjustable = false;
     bool is_stream_window_adjustable = false;
+    bool picture_in_picture = false;
+    bool pip_was_fullscreen = false;
+    bool pip_was_maximized = false;
+    QRect pip_restore_geometry;
     QAtomicInteger<int> dropped_frames_current = 0;
     QAtomicInteger<int> presented_frames_counter = 0;
     double display_fps = 0.0;

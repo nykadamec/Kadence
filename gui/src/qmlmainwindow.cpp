@@ -36,6 +36,7 @@ extern "C" {
 #include <QStandardPaths>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QFile>
 #include <QWidget>
 #include <QLabel>
@@ -2926,7 +2927,7 @@ void QmlMainWindow::refreshStreamCursor(bool force)
     if (!settings)
         return;
     const bool overlay_active = overlay_interaction_active.loadAcquire() != 0;
-    const bool hide = session && has_video && !grab_input && !overlay_active && settings->GetHideCursor();
+    const bool hide = session && has_video && !grab_input && !overlay_active && !picture_in_picture && settings->GetHideCursor();
     const int wanted_state = hide ? 1 : 0;
     if (stream_cursor_hidden != wanted_state) {
         stream_cursor_hidden = wanted_state;
@@ -5566,6 +5567,7 @@ renderer_backend_ready:
             quick_need_render.storeRelaxed(1);
             setStreamMaxFPS(60);
             setStreamWindowAdjustable(false);
+            leavePictureInPicture(false);
             if(qEnvironmentVariable("XDG_CURRENT_DESKTOP") != "gamescope")
             {
                 if(!this->settings->GetGeometry().isEmpty())
@@ -5831,8 +5833,88 @@ void QmlMainWindow::normalTime()
     });
 }
 
+void QmlMainWindow::enterPictureInPicture()
+{
+    if (!session || picture_in_picture)
+        return;
+
+    pip_restore_geometry = geometry();
+    pip_was_fullscreen = (windowState() & Qt::WindowFullScreen) != 0;
+    pip_was_maximized = ((windowState() & Qt::WindowMaximized) != 0) || was_maximized;
+
+    if (pip_was_fullscreen || (windowState() & Qt::WindowMaximized))
+        showNormal();
+    setMinimumSize(QSize(320, 180));
+    setStreamWindowAdjustable(true);
+
+    constexpr int pip_width = 480;
+    constexpr int pip_height = 270;
+    constexpr int pip_margin = 24;
+    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    const QRect avail = scr ? scr->availableGeometry() : QRect(0, 0, 1280, 720);
+    const int x = avail.x() + avail.width() - pip_width - pip_margin;
+    const int y = avail.y() + avail.height() - pip_height - pip_margin;
+    setGeometry(x, y, pip_width, pip_height);
+
+    setFlag(Qt::WindowStaysOnTopHint, true);
+    raise();
+    requestActivate();
+
+    picture_in_picture = true;
+    emit pictureInPictureChanged();
+    updateWindowMask();
+    updateStatsOverlayGeometry();
+    refreshStreamCursor(true);
+    scheduleUpdate(true, UpdateRequestReason::SceneChanged);
+}
+
+void QmlMainWindow::leavePictureInPicture(bool restore_previous_window)
+{
+    if (!picture_in_picture)
+        return;
+
+    picture_in_picture = false;
+    setFlag(Qt::WindowStaysOnTopHint, false);
+    setMinimumSize(QSize(0, 0));
+
+    if (restore_previous_window) {
+        if (pip_restore_geometry.isValid())
+            setGeometry(pip_restore_geometry);
+        if (pip_was_fullscreen)
+            fullscreenTime();
+        else if (pip_was_maximized)
+            showMaximized();
+        else
+            showNormal();
+    }
+
+    pip_was_fullscreen = false;
+    pip_was_maximized = false;
+    pip_restore_geometry = QRect();
+    emit pictureInPictureChanged();
+    updateWindowMask();
+    updateStatsOverlayGeometry();
+    refreshStreamCursor(true);
+    scheduleUpdate(true, UpdateRequestReason::SceneChanged);
+}
+
+void QmlMainWindow::exitPictureInPicture()
+{
+    leavePictureInPicture(true);
+}
+
+void QmlMainWindow::togglePictureInPicture()
+{
+    if (picture_in_picture)
+        exitPictureInPicture();
+    else
+        enterPictureInPicture();
+}
+
 void QmlMainWindow::fullscreenTime()
 {
+    if (picture_in_picture)
+        leavePictureInPicture(true);
     if(windowState() == Qt::WindowFullScreen)
         return;
     if(session)
@@ -5846,6 +5928,7 @@ void QmlMainWindow::fullscreenTime()
         was_maximized = false;
     showFullScreen();
 }
+
 void QmlMainWindow::retranslateUi()
 {
     if (qml_engine)
@@ -8676,7 +8759,9 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
     if (event->modifiers() == Qt::NoModifier) {
         switch (event->key()) {
         case Qt::Key_F11:
-            if (windowState() != Qt::WindowFullScreen)
+            if (picture_in_picture)
+                exitPictureInPicture();
+            else if (windowState() != Qt::WindowFullScreen)
                 fullscreenTime();
             else
                 normalTime();
@@ -8703,7 +8788,13 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
             session->ToggleMute();
         return true;
     case Qt::Key_O:
+        if (picture_in_picture)
+            return true;
         emit menuRequested();
+        return true;
+    case Qt::Key_P:
+        if (session)
+            togglePictureInPicture();
         return true;
     case Qt::Key_Q:
 #ifndef Q_OS_MACOS
@@ -8736,7 +8827,7 @@ bool QmlMainWindow::event(QEvent *event)
     case QEvent::MouseButtonRelease:
         if (static_cast<QMouseEvent*>(event)->source() != Qt::MouseEventNotSynthesized)
             return true;
-        if (session && !grab_input) {
+        if (session && !grab_input && !picture_in_picture) {
             if (event->type() == QEvent::MouseMove) {
                 session->HandleMouseMoveEvent(static_cast<QMouseEvent*>(event), width(), height());
                 refreshStreamCursor(true);
@@ -8750,6 +8841,10 @@ bool QmlMainWindow::event(QEvent *event)
         QGuiApplication::sendEvent(quick_window, event);
         break;
     case QEvent::MouseButtonDblClick:
+        if (picture_in_picture) {
+            exitPictureInPicture();
+            break;
+        }
         if(!settings->GetFullscreenDoubleClickEnabled())
             break;
         if (session && !grab_input) {
@@ -8820,14 +8915,14 @@ bool QmlMainWindow::event(QEvent *event)
     case QEvent::Move:
         if(!session && isWindowAdjustable())
             settings->SetGeometry(geometry());
-        else if(session && settings->GetWindowType() == WindowType::AdjustableResolution && isStreamWindowAdjustable())
+        else if(session && !picture_in_picture && settings->GetWindowType() == WindowType::AdjustableResolution && isStreamWindowAdjustable())
             settings->SetStreamGeometry(geometry());
         updateStatsOverlayGeometry();
         break;
     case QEvent::Resize:
         if(!session && isWindowAdjustable())
             settings->SetGeometry(geometry());
-        else if(session && settings->GetWindowType() == WindowType::AdjustableResolution && isStreamWindowAdjustable())
+        else if(session && !picture_in_picture && settings->GetWindowType() == WindowType::AdjustableResolution && isStreamWindowAdjustable())
             settings->SetStreamGeometry(geometry());
         if (isExposed())
             updateSwapchain();

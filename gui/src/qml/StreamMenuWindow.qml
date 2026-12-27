@@ -21,7 +21,7 @@ Window {
     signal mainViewRequested()
     signal closeAnimationFinished()
 
-    visible: open || closing
+    visible: (open || closing) && !(Chiaki.window && Chiaki.window.pictureInPicture)
     flags: Qt.Tool | Qt.FramelessWindowHint
     color: "transparent"
     modality: Qt.NonModal
